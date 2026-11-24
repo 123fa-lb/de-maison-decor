@@ -139,7 +139,8 @@ def feature_crop(images, analysis, out_min=1024, out_max=2048):
     patch = max(4, int(min(w, h) * 0.05))
     corners = [im.crop((0, 0, patch, patch)), im.crop((w - patch, 0, w, patch)),
                im.crop((0, h - patch, patch, h)), im.crop((w - patch, h - patch, w, h))]
-    px = [p for c in corners for p in c.getdata()]
+    # Pillow 14 removes Image.getdata; read the pixels through NumPy instead (same values).
+    px = [tuple(p) for c in corners for p in np.asarray(c.convert("RGB")).reshape(-1, 3).tolist()]
     px.sort(key=lambda v: sum(v))
     backdrop = px[len(px) // 2]
     canvas = Image.new("RGB", (S, S), backdrop)

@@ -124,13 +124,56 @@ from backend.services.closeup_prompt import build_closeup_prompt
 from backend.services.closeup_analysis import analyze_feature, feature_crop
 from backend.services.closeup_crop import finalize_closeup, assess_closeup
 # DEMAISON_FIX_V4: consolidated infographic prompt, lifestyle scale control, QA gate
-from backend.services.infographic_prompt import build_infographic_prompt
-from backend.services.lifestyle_scale import plan_lifestyle_scale, build_lifestyle_prompt, parse_dimensions_cm, verify_lifestyle_result
+from backend.services.infographic_prompt import build_infographic_prompt, resolve_theme, design_recipe
+from backend.services.lifestyle_scale import plan_lifestyle_scale, build_lifestyle_prompt, parse_dimensions_cm, verify_lifestyle_result, qa_warning_header
 from backend.services.generation_qa import run_quality_gate, gate_enabled
 from backend.services.closeup_analysis import verify_closeup_result
+# DEMAISON_SINGLE_DIMENSION_V1: one authoritative single-product dimension prompt (+ optional blind check)
+from backend.services import dimension_prompt as single_dim
+# DEMAISON_MULTI_DIM_CANVAS_V1 / DEMAISON_PRODUCT_COUNT_V1 (local, free)
+from backend.services import multi_item_canvas as mcanvas
+from backend.services import product_count
+from backend.services import dimension_local
+from backend.services import product_plate
+from backend.services.infographic_prompt import build_infographic_verify_prompt, compare_infographic
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 router = APIRouter(prefix="/api/studio", tags=["Maison Studio"])
+
+
+# DEMAISON_USAGE_METER_V1
+class _UsageMeter:
+    """
+    Transparent wrapper around the Gemini client that adds up the token usage of EVERY request made
+    for one /generate call (image request, text analysis, verification and any retry), so the single
+    usage row recorded per image reflects what was actually spent. Previously the text-only analysis
+    and review requests of Lifestyle and Close-up were not counted at all.
+    """
+
+    def __init__(self, client):
+        self._client = client
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.requests = 0
+        self.models = self
+
+    def generate_content(self, *args, **kwargs):
+        self.requests += 1
+        response = self._client.models.generate_content(*args, **kwargs)
+        meta = getattr(response, "usage_metadata", None)
+        try:
+            self.input_tokens += int(getattr(meta, "prompt_token_count", 0) or 0)
+            self.output_tokens += int(getattr(meta, "candidates_token_count", 0) or 0)
+        except (TypeError, ValueError):
+            pass
+        return response
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
+def _meter_tokens(meter):
+    return (meter.input_tokens, meter.output_tokens) if meter is not None else (0, 0)
 
 CATEGORIES = {
 
@@ -905,6 +948,161 @@ def verified_dimension_image(image, width, height, depth, unit):
 
     return board
 
+# DEMAISON_MULTI_ITEM_DIMENSIONS_V1_START
+# Optional multi-item dimension path (e.g. a 4-piece cutlery set). Only reached when the existing
+# /generate request carries a non-empty `items_json` form field AND category == "dimension".
+# It is fully local (no Gemini call, no API key needed). Every validation problem is a clear 422.
+async def _multi_item_dimension_response(upload, items_json, sku, variation):
+    import asyncio
+    from backend.main import maison_record
+    from backend.services import multi_item_dimensions as mid
+
+    model_label = "local-multi-item-dimensions"
+    try:
+        data = await upload.read(20 * 1024 * 1024 + 1)
+        if not data or len(data) > 20 * 1024 * 1024:
+            raise mid.MultiItemError("invalid_image", "Reference image is missing or exceeds 20 MB.")
+        result = await asyncio.to_thread(mid.run, data, items_json)
+    except mid.MultiItemError as exc:
+        raise HTTPException(422, detail={"code": exc.code, "message": str(exc)})
+    except Exception as exc:
+        maison_record(sku, "dimension", model_label, False, variation=variation)
+        print(f"[MAISON STUDIO] {sku}/dimension (multi-item): {exc}", flush=True)
+        raise HTTPException(500, f"Multi-item dimension image failed: {str(exc)[:300]}")
+    if not result.preview:
+        maison_record(sku, "dimension", model_label, True, 0, 0, variation=variation)
+    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": str(sku)[:180], "X-DeMaison-Category": "dimension"}
+    headers.update(result.headers)
+    return Response(content=result.content, media_type=result.media_type, headers=headers)
+# DEMAISON_MULTI_ITEM_DIMENSIONS_V1_END
+
+# DEMAISON_DIMENSION_LOCAL_V4_START
+def _dimension_spec_with_diameter(spec, diameter, unit):
+    try:
+        text = single_dim.format_value(diameter)
+    except single_dim.DimensionInputError as exc:
+        raise HTTPException(422, str(exc))
+    if text is None:
+        return spec
+    return dimension_local.single_spec_with_diameter(spec, f"{text} {single_dim.normalise_unit(unit)}")
+
+
+def _gemini_white_preparation(data, sku):
+    """ONE Gemini request: the same product on plain white, no text. Only used when no local cut-out works."""
+    from google import genai
+    from google.genai import types
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise HTTPException(503, "The product could not be separated from its background locally and the Gemini "
+                                 "API key is not configured. Use a photo on a plain light background.")
+    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
+    meter = _UsageMeter(genai.Client(api_key=key))
+    image = dimension_local.open_image(data, 1600)
+    buf = BytesIO()
+    image.save(buf, "JPEG", quality=92)
+    prompt = ("Return this exact product photograph with the background replaced by pure white (#FFFFFF). Keep the "
+              "product completely unchanged: same position, size, angle, shape, colours, materials and details. "
+              "Remove every other object. Add NO text, numbers, lines, arrows, shadows-as-objects, props or borders.")
+    response = meter.models.generate_content(
+        model=model,
+        contents=[types.Content(role="user", parts=[types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
+                                                    types.Part.from_text(text=prompt)])],
+        config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]))
+    for cand in response.candidates or []:
+        for part in (cand.content.parts if cand.content else []) or []:
+            inline = getattr(part, "inline_data", None)
+            if inline and inline.data:
+                return inline.data, model, meter
+    raise ValueError("Gemini returned no image for the white-background preparation")
+
+
+async def _local_dimension_response(files, multi_items, single_spec, width, height, depth, unit, diameter, sku,
+                                    variation):
+    import asyncio
+    from backend.main import maison_record
+    label = "local-dimension-renderer"
+    data = await files[0].read(20 * 1024 * 1024 + 1)
+    if not data or len(data) > 20 * 1024 * 1024:
+        raise HTTPException(422, "Reference image is missing or exceeds 20 MB.")
+    tokens = (0, 0)
+    mode = "local-single"
+    try:
+        if multi_items is not None:
+            from backend.services import multi_item_dimensions as mid
+            from backend.services import multi_item_gemini as mig
+            mode = "local-multi-item"
+            try:
+                layout = await asyncio.to_thread(mig.preflight, data, multi_items, mid)
+            except mid.MultiItemError as exc:
+                raise HTTPException(422, detail={"code": exc.code, "message": str(exc)})
+            except Exception as exc:
+                print(f"[MAISON STUDIO] {sku}/dimension (multi-item) preflight unavailable: {exc}", flush=True)
+                raise HTTPException(503, detail={"code": "piece_detection_unavailable", "message":
+                    "Local piece detection is unavailable, so the item mapping could not be checked. "
+                    "No image credits were used."})
+            result = await asyncio.to_thread(dimension_local.multi_dimension, layout, multi_items)
+            result.notes.extend(a for a in (layout.advisories or [])[:2] if a not in result.notes)
+        else:
+            spec = _dimension_spec_with_diameter(single_spec or [], diameter, unit)
+            if not spec:
+                raise HTTPException(422, "Dimension images require real measurements")
+            try:
+                result = await asyncio.to_thread(dimension_local.single_dimension, data, spec)
+            except dimension_local.CutoutUnavailable as exc:
+                if os.getenv("DEMAISON_DIMENSION_GEMINI_PREP", "1").strip() == "0":
+                    raise HTTPException(422, "The product could not be separated from its background locally "
+                                             f"({exc}). Use a photo on a plain light background.")
+                print(f"[MAISON STUDIO] {sku}/dimension: local cut-out unavailable ({exc}); "
+                      "ONE Gemini white-background preparation request", flush=True)
+                prepared, label, meter = await asyncio.to_thread(_gemini_white_preparation, data, sku)
+                tokens = _meter_tokens(meter)
+                result = await asyncio.to_thread(dimension_local.single_dimension, prepared, spec)
+                result.method = "gemini-white-preparation"
+    except HTTPException:
+        raise
+    except Exception as exc:
+        maison_record(sku, "dimension", label, False, *tokens, variation=variation)
+        print(f"[MAISON STUDIO] {sku}/dimension (local renderer): {exc}", flush=True)
+        raise HTTPException(500, f"Dimension image failed: {str(exc)[:300]}")
+    print(f"[MAISON STUDIO] {sku}/dimension local render: {result.audit.status} issues={result.audit.issues} "
+          f"metrics={result.audit.metrics} method={result.method} font={dimension_local.dr.label_text.diagnostics()}",
+          flush=True)
+    maison_record(sku, "dimension", label, result.audit.passed, *tokens, variation=variation)
+    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": str(sku)[:180], "X-DeMaison-Category": "dimension",
+               "X-DeMaison-Dimension-Mode": mode}
+    headers.update(result.headers())
+    return Response(content=result.content, media_type="image/jpeg", headers=headers)
+# DEMAISON_DIMENSION_LOCAL_V4_END
+
+
+# DEMAISON_PRODUCT_PROTECTION_V4
+LIFESTYLE_HERO_ZONE = (0.12, 0.34, 0.88, 0.90)
+
+
+async def _build_plate(first_bytes, product_set, set_count, recipe, purpose, sku, category):
+    """-> (Plate or None, note). Never raises: protection unavailable falls back to the previous behaviour."""
+    import asyncio
+    try:
+        stated = int(str(set_count or "0").strip() or 0)
+    except ValueError:
+        stated = 0
+    try:
+        products = await asyncio.to_thread(product_plate.load_products, first_bytes, None, stated, product_set)
+        if recipe is not None:
+            kind = product_plate.arrangement_kind(recipe, products)
+            plate = await asyncio.to_thread(product_plate.build_plate, products, recipe["layout"]["hero"]["zone"],
+                                            kind, recipe["layout"])
+        else:
+            plate = await asyncio.to_thread(product_plate.build_plate, products, LIFESTYLE_HERO_ZONE, "original",
+                                            None, product_plate.PLATE_SIZE, "bottom", 0.92)
+        print(f"[MAISON STUDIO] {sku}/{category} product plate: {plate.count} product(s), arrangement={plate.kind}, "
+              f"detail crops={len(plate.detail_boxes)}, cut-out={products.method} {products.notes + plate.notes}", flush=True)
+        return plate, ""
+    except Exception as exc:
+        note = f"product protection unavailable ({type(exc).__name__}: {str(exc)[:80]}); previous Gemini-only mode used"
+        print(f"[MAISON STUDIO] {sku}/{category} {note}", flush=True)
+        return None, note
+
 @router.post("/generate")
 async def generate(
 
@@ -917,6 +1115,15 @@ async def generate(
     depth: str = Form(""),
     unit: str = Form("cm"),
     variation: int = Form(1),
+    items_json: str = Form(""),
+    infographic_theme: str = Form(""),
+    # DEMAISON_INFOGRAPHIC_DESIGNS_V3: 0 = first design of the chosen family; the frontend sends the next number
+    # on every Regenerate, so each click gives a structurally different design (ONE image per request).
+    infographic_design: str = Form(""),
+    # DEMAISON_PRODUCT_COUNT_V2: number of items the seller entered in the multi-item list (0/empty = unknown).
+    set_count: str = Form(""),
+    # DEMAISON_DIMENSION_LOCAL_V4: optional diameter (round products), drawn as "Ø value unit".
+    diameter: str = Form(""),
 
 ):
 
@@ -934,20 +1141,69 @@ async def generate(
 
         raise HTTPException(400, "Invalid category")
 
+    # DEMAISON_INFOGRAPHIC_THEMES_V1: unknown or empty -> the default theme (previous behaviour).
+    infographic_theme_key = resolve_theme(infographic_theme)
+
     if not files or len(files) > 6:
 
         raise HTTPException(400, "Provide 1 to 6 reference images")
 
-    if category == "dimension" and not any(
+    # Multi-item final images use Gemini; the free numbered preview stays local.
+    multi_items = None
+    numbered_reference = False
+    multi_positions = None
+    multi_layout = None            # free local preflight result (piece boxes, order, aspects)
+    multi_clean_part = None        # the clean canvas (no guides), reference for the AI review
+    multi_verdict = None           # blind verification result
+    multi_pre_usage = (0, 0)       # optional AI mapping check tokens (folded into the ONE usage row)
+    if category == "dimension" and str(items_json or "").strip():
+        from backend.services import multi_item_dimensions as mid
+        from backend.services import multi_item_gemini as mig
+        try:
+            multi_items, preview = mid.parse_items_json(items_json)
+        except mid.MultiItemError as exc:
+            raise HTTPException(422, detail={"code": exc.code, "message": str(exc)})
+        if preview:
+            return await _multi_item_dimension_response(files[0], items_json, sku, variation)
 
-        str(v).strip() for v in (width, height, depth)
+    if category == "dimension" and multi_items is None and not any(
+
+        str(v).strip() for v in (width, height, depth, diameter or "")
 
     ):
 
         raise HTTPException(422, "Dimension images require real measurements")
 
+    # DEMAISON_SINGLE_DIMENSION_V1: validate the seller's numbers BEFORE any paid request.
+    single_dim_spec = None
+    if category == "dimension" and multi_items is None:
+        try:
+            single_dim_spec = single_dim.single_dimension_spec(width, height, depth, unit)
+        except single_dim.DimensionInputError as exc:
+            raise HTTPException(422, str(exc))
+
+    # DEMAISON_DIMENSION_LOCAL_V4: hybrid dimension images (default). Product pixels from the seller's photo,
+    # every line / arrow / number / unit drawn locally from the exact typed values, then audited. No Gemini
+    # request unless a single product cannot be cut out locally (then ONE white-background preparation request).
+    if category == "dimension" and dimension_local.local_enabled():
+        return await _local_dimension_response(files, multi_items, single_dim_spec, width, height, depth, unit,
+                                               diameter, sku, variation)
+
+    meter = None
+    first_reference_bytes = b""
+    product_set = None
+    infographic_recipe = None
+    multi_local = None
+    multi_restored = False
+    infographic_check = None
+    plate = None                   # DEMAISON_PRODUCT_PROTECTION_V4: protected product plate (infographic / lifestyle)
+    protection = None
+    protection_note = ""
     key = os.getenv("GEMINI_API_KEY", "").strip()
     model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
+    if multi_items is not None:
+        # Optional: route ONLY multi-item dimension images to another model on the same Gemini key.
+        model = os.getenv("GEMINI_MULTI_DIMENSION_IMAGE_MODEL", "").strip() or model
 
     if not key:
 
@@ -958,18 +1214,39 @@ async def generate(
         parts = []
         closeup_refs = []  # V41: full-resolution copies, Close-up only
 
-        for file in files:
+        for file_index, file in enumerate(files):
 
             data = await file.read(20 * 1024 * 1024 + 1)
+            if file_index == 0:
+                first_reference_bytes = data
 
             if not data or len(data) > 20 * 1024 * 1024:
 
+                if multi_items is not None:
+                    raise HTTPException(422, detail={"code": "invalid_image", "message": "Reference image is missing or exceeds 20 MB."})
                 raise ValueError("Invalid reference image or image exceeds 20 MB")
+
+            # Multi-item dimension: FREE local preflight on the first photo, always, before any paid call.
+            # Wrong piece count, unclear order or an impossible length/width entry are HTTP 422 here.
+            if multi_items is not None and file_index == 0 and os.getenv("DEMAISON_MULTI_DIM_LOCAL_PREFLIGHT", "1").strip() != "0":
+                import asyncio
+                try:
+                    multi_layout = await asyncio.to_thread(mig.preflight, data, multi_items, mid)
+                except mid.MultiItemError as exc:
+                    raise HTTPException(422, detail={"code": exc.code, "message": str(exc)})
+                except Exception as exc:
+                    print(f"[MAISON STUDIO] {sku}/dimension (multi-item) preflight unavailable: {exc}", flush=True)
+                    raise HTTPException(503, detail={"code": "piece_detection_unavailable", "message":
+                        "Local piece detection is unavailable, so the item mapping could not be checked. "
+                        "No image credits were used."})
+                multi_positions = multi_layout.boxes
 
             with Image.open(BytesIO(data)) as source:
 
                 if source.width * source.height > 50_000_000:
 
+                    if multi_items is not None:
+                        raise HTTPException(422, detail={"code": "invalid_image", "message": "Reference image dimensions are too large."})
                     raise ValueError("Reference image dimensions too large")
 
                 image = ImageOps.exif_transpose(source).convert("RGB")
@@ -994,6 +1271,27 @@ async def generate(
 
                 )
 
+        # DEMAISON_MULTI_DIM_CANVAS_V1: send the prepared white canvas (products unchanged, margins for the
+        # measurements) instead of the raw photo; prompt coordinates refer to this canvas.
+        if multi_items is not None and multi_layout is not None and getattr(multi_layout, "canvas", None) is not None:
+            # DEMAISON_MULTI_DIM_GUIDES_V1: Gemini edits a copy of the canvas carrying magenta layout guides
+            # (where every stroke and label goes). The AI review compares against the CLEAN canvas.
+            multi_clean_part = types.Part.from_bytes(data=multi_layout.canvas.jpeg(), mime_type="image/jpeg")
+            parts[0] = multi_clean_part
+            if getattr(multi_layout, "plan", None) is not None:
+                from backend.services import multi_item_guides as _guides
+                parts[0] = types.Part.from_bytes(data=_guides.guide_jpeg(multi_layout.canvas, multi_layout.plan),
+                                                 mime_type="image/jpeg")
+            multi_positions = None
+
+        # DEMAISON_PRODUCT_COUNT_V1: FREE local count of the products in the first reference photo, so a set is
+        # shown completely (Infographic, Lifestyle). Uncertain counts are flagged, never guessed.
+        if category in ("infographic", "lifestyle") and os.getenv("DEMAISON_PRODUCT_COUNT", "1").strip() != "0":
+            import asyncio
+            product_set = await asyncio.to_thread(product_count.analyse, first_reference_bytes, note, None, set_count)
+            print(f"[MAISON STUDIO] {sku}/{category} product count: {product_set.count} "
+                  f"confident={product_set.confident} ({product_set.reason})", flush=True)
+
         prompt = (
 
             BASE_PROMPT
@@ -1004,7 +1302,7 @@ async def generate(
 
         )
 
-        if category == "dimension":
+        if category == "dimension" and multi_items is None:
 
             prompt += (
 
@@ -1076,7 +1374,7 @@ async def generate(
 
         prompt += "\nFINAL V15 DELIVERABLE INSTRUCTIONS: " + V15_ALL_GEMINI_RULES.get(category, "")
 
-        if category == "dimension":
+        if category == "dimension" and multi_items is None:
 
             actual = [("width", width), ("height", height), ("depth", depth)]
             provided = [f"{name}: {str(value).strip()} {unit}" for name, value in actual if str(value or "").strip()]
@@ -1121,7 +1419,7 @@ async def generate(
 
             prompt += "\n\nFINAL CATEGORY-SPECIFIC GEMINI IMAGE DIRECTION: " + V22_THREE_GEMINI_PROMPTS[category]
 
-        if category == "dimension":
+        if category == "dimension" and multi_items is None:
 
             exact_values = []
 
@@ -1300,7 +1598,7 @@ QUALITY:
 
         # DEMAISON_DIMENSION_ONLY_START
 
-        if category == "dimension":
+        if category == "dimension" and multi_items is None:
 
             prompt += """
 
@@ -1360,7 +1658,7 @@ OUTPUT:
 
         # DEMAISON_DIMENSION_ARROWS_V2_START
 
-        if category == "dimension":
+        if category == "dimension" and multi_items is None:
 
             prompt += """
 
@@ -1417,9 +1715,33 @@ Generate ONE clean dimension image using Gemini.
             prompt = build_closeup_prompt(note)
         # DEMAISON_CLOSEUP_V40_PROMPT_END
 
+        # DEMAISON_SINGLE_DIMENSION_V1: ONE authoritative single-product dimension prompt. It REPLACES the
+        # stacked historical blocks above, which contradicted each other ("the server will add arrows" vs
+        # "draw arrows") and named the axes differently from the values. Still exactly one paid request.
+        if category == "dimension" and multi_items is None:
+            prompt = single_dim.build_dimension_prompt(single_dim_spec, note)
+
+        if multi_items is not None:
+            multi_refs = list(parts)
+            parts = parts[:1]
+            multi_refs = list(parts)
+            if multi_clean_part is not None:
+                multi_refs = [multi_clean_part]
+            prompt = mig.build_prompt(multi_items, positions=multi_positions, note=note, layout=multi_layout)
         parts.append(types.Part.from_text(text=prompt))
 
-        client = genai.Client(api_key=key)
+        meter = _UsageMeter(genai.Client(api_key=key))
+        client = meter
+
+        # Multi-item dimension, OPTIONAL (DEMAISON_MULTI_DIM_AI_PREFLIGHT=1): one small text-only request that
+        # rejects a confident name/object contradiction BEFORE the paid image request. Off by default.
+        if multi_items is not None and multi_layout is not None and os.getenv("DEMAISON_MULTI_DIM_AI_PREFLIGHT", "0").strip() == "1":
+            _pre_model = os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip()
+            _pre_issues, multi_pre_usage = mig.check_mapping(client, types, _pre_model, multi_refs[0], multi_items, multi_layout)
+            if _pre_issues:
+                maison_record(sku, category, _pre_model, False, *_meter_tokens(meter), variation=variation)
+                raise HTTPException(422, detail={"code": "item_mapping_mismatch", "message":
+                    "; ".join(_pre_issues)[:300] + ". Check the item order or Piece # and try again. No image credits were used."})
 
         # DEMAISON_CLOSEUP_V41_ANALYSIS_START
         # Close-up only. ONE small text-only request picks the feature; its box becomes
@@ -1482,10 +1804,28 @@ Generate ONE clean dimension image using Gemini.
                     os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
                     width, height, depth, unit, note,
                 )
-                prompt = build_lifestyle_prompt(note, lifestyle_ctx["plan"], lifestyle_ctx["dims"])
+                prompt = build_lifestyle_prompt(note, lifestyle_ctx["plan"], lifestyle_ctx["dims"],
+                                                count_block=product_count.set_block(product_set, "photograph")
+                                                if product_set is not None and product_set.is_set else "")
             except Exception as ls_exc:
                 print(f"[MAISON STUDIO] {sku}/lifestyle scale planning failed: {ls_exc}", flush=True)
-                prompt = build_lifestyle_prompt(note, None, parse_dimensions_cm(width, height, depth, unit))
+                prompt = build_lifestyle_prompt(note, None, parse_dimensions_cm(width, height, depth, unit),
+                                                count_block=product_count.set_block(product_set, "photograph")
+                                                if product_set is not None and product_set.is_set else "")
+            # DEMAISON_PRODUCT_PROTECTION_V4: protect the original products when they stay empty (no contents that
+            # would overlap them); with planned contents the previous behaviour + identity check is kept.
+            if product_plate.enabled():
+                from backend.services.lifestyle_scale import select_contents
+                _contents, _why = select_contents((lifestyle_ctx or {}).get("plan") or {})
+                if _contents:
+                    protection_note = "product protection skipped: the scene adds contents to the product"
+                else:
+                    plate, protection_note = await _build_plate(first_reference_bytes, product_set, set_count,
+                                                                None, "lifestyle", sku, category)
+                if plate is not None:
+                    prompt = prompt + "\n\n" + product_plate.lifestyle_block(plate)
+                    parts = [types.Part.from_bytes(data=product_plate.plate_jpeg(plate), mime_type="image/jpeg")]
+                    parts.append(types.Part.from_text(text=prompt))
             parts[-1] = types.Part.from_text(text=prompt)
         # DEMAISON_FIX_V4_LIFESTYLE_END
         # DEMAISON_CLOSEUP_V40_CONFIG_START
@@ -1515,6 +1855,15 @@ Generate ONE clean dimension image using Gemini.
                     response_modalities=["IMAGE", "TEXT"],
                 )
         # DEMAISON_CLOSEUP_V40_CONFIG_END
+        # DEMAISON_MULTI_DIM_CANVAS_V1: keep Gemini's output on the same square grid as the prepared canvas.
+        if multi_items is not None and multi_layout is not None and getattr(multi_layout, "canvas", None) is not None:
+            image_config_cls = getattr(types, "ImageConfig", None)
+            if image_config_cls is not None:
+                try:
+                    config = types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"],
+                                                         image_config=image_config_cls(aspect_ratio="1:1"))
+                except Exception as cfg_exc:
+                    print(f"[MAISON STUDIO] {sku}/dimension: aspect_ratio config unavailable ({cfg_exc})", flush=True)
 
 
         import re
@@ -1524,7 +1873,16 @@ Generate ONE clean dimension image using Gemini.
         # Replaces PREMIUM_ACCURACY_V5, FACTUAL_ACCURACY, CONNECTOR_ACCURACY_V6, PREMIUM_CONNECTORS_V2
         # and TITLE_CENTER_V1. Connector lines are added afterwards from verified matches.
         if category == "infographic":
-            prompt = build_infographic_prompt(note)
+            infographic_recipe = design_recipe(infographic_theme_key, infographic_design, product_set)
+            print(f"[MAISON STUDIO] {sku}/infographic design: {infographic_recipe['label']} "
+                  f"(index {infographic_recipe['index']}, arrangement: {infographic_recipe['arrangement']})", flush=True)
+            prompt = build_infographic_prompt(note, infographic_theme_key, product_set, infographic_recipe["index"])
+            # DEMAISON_PRODUCT_PROTECTION_V4: original product pixels placed for THIS design; Gemini designs around them.
+            if product_plate.enabled():
+                plate, protection_note = await _build_plate(first_reference_bytes, product_set, set_count,
+                                                            infographic_recipe, None, sku, category)
+                if plate is not None:
+                    prompt = prompt + "\n\n" + product_plate.infographic_block(plate)
         # DEMAISON_FIX_V4: the former LIFESTYLE_SCALE_V2 and CLIENT_ACCURACY_V1 late blocks were removed.
         # They contradicted the Close-up analysis ("prefer a wider crop"), duplicated the Lifestyle
         # scale rules (with literal backslash-n text) and repeated infographic rules that now live in
@@ -1544,6 +1902,9 @@ Generate ONE clean dimension image using Gemini.
                 part for part in parts
                 if getattr(part, "inline_data", None) is not None
             ]
+            if plate is not None:
+                # only the plate: the original photo would invite Gemini to draw the products again
+                parts = [types.Part.from_bytes(data=product_plate.plate_jpeg(plate), mime_type="image/jpeg")]
             parts.append(types.Part.from_text(text=prompt))
 
         response = client.models.generate_content(
@@ -1591,7 +1952,70 @@ Generate ONE clean dimension image using Gemini.
             raise ValueError("Gemini returned no image")
         # DEMAISON_QA_GATE_V1_START (Lifestyle + Close-up only; infographic connectors are handled below)
         qa_header = None
+        qa_warnings = None
         qa_extra_usage = (0, 0)
+        if multi_items is not None:
+            # DEMAISON_MULTI_DIM_CANVAS_V1: FREE deterministic checks of the result against the prepared canvas
+            # (count, shapes, every length line's coverage, labels), then the ORIGINAL product pixels are
+            # restored when the result is well aligned. No drawing; no extra Gemini request.
+            if multi_layout is not None and getattr(multi_layout, "canvas", None) is not None:
+                import asyncio
+                multi_local = await asyncio.to_thread(mcanvas.validate_output, multi_layout.canvas, result_bytes, multi_items)
+                print(f"[MAISON STUDIO] {sku}/dimension local checks: {multi_local.status} issues={multi_local.issues} "
+                      f"warnings={multi_local.warnings} metrics={multi_local.metrics}", flush=True)
+                if mcanvas.restore_enabled():
+                    _restored = mcanvas.restore_products(multi_layout.canvas, multi_local)
+                    if _restored:
+                        result_bytes, multi_restored = _restored, True
+            # ONE blind transcription request (on the image that will be delivered), then an exact comparison.
+            multi_verdict = mig.verify(
+                client, types,
+                os.getenv("GEMINI_MULTI_DIMENSION_VERIFY_MODEL", "").strip() or os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
+                multi_refs, result_bytes, multi_items, multi_layout)
+            # A local critical failure always wins: such an image is never reported as verified.
+            if multi_local is not None and multi_local.status == "failed":
+                multi_verdict.status = "failed"
+            elif multi_local is not None and multi_local.status == "unavailable" and multi_verdict.status == "passed":
+                multi_verdict.status = "unavailable"
+            qa_header = {"passed": "multi_item_review_passed", "failed": "multi_item_review_failed",
+                         "unavailable": "multi_item_review_unavailable"}[multi_verdict.status]
+            qa_warnings = "; ".join(w for w in (mig.warning_text(multi_verdict),
+                                                mcanvas.summary(multi_local) if multi_local is not None else "",
+                                                "; ".join(getattr(multi_layout, "advisories", []) or [])) if w)[:240]
+            qa_extra_usage = (multi_verdict.usage[0] + multi_pre_usage[0], multi_verdict.usage[1] + multi_pre_usage[1])
+            if multi_verdict.status == "failed" and os.getenv("DEMAISON_MULTI_DIM_WITHHOLD_FAILED", "0").strip() == "1":
+                maison_record(sku, category, model, False, *_meter_tokens(meter), variation=variation)
+                raise HTTPException(422, detail={"code": "dimension_verification_failed", "message":
+                    "The generated image did not pass measurement verification: " + (qa_warnings or "unconfirmed")[:240]})
+        single_dim_status = None
+        if single_dim_spec is not None and os.getenv("DEMAISON_DIMENSION_VERIFY", "0").strip() == "1":
+            # OPTIONAL (off by default): ONE blind text-only transcription + exact comparison. Never regenerates.
+            single_dim_status, _sd_issues, _ = single_dim.verify_single(
+                client, types,
+                os.getenv("GEMINI_DIMENSION_VERIFY_MODEL", "").strip() or os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
+                parts[0], result_bytes, single_dim_spec)
+            qa_header = "dimension_review_" + single_dim_status
+            if _sd_issues:
+                qa_warnings = re.sub(r"[^\x20-\x7e]", "?", "Dimension review: " + "; ".join(_sd_issues[:5]))[:240]
+        if category == "infographic" and product_set is not None and not product_set.confident:
+            qa_warnings = product_count.warning(product_set)
+        if category == "infographic" and os.getenv("DEMAISON_INFOGRAPHIC_VERIFY", "0").strip() == "1":
+            # OPTIONAL (off by default): ONE blind text-only count/arrow check. Never regenerates.
+            try:
+                _iv = client.models.generate_content(
+                    model=os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
+                    contents=[types.Content(role="user", parts=[
+                        parts[0], types.Part.from_bytes(data=result_bytes, mime_type="image/png" if result_bytes[:4] == b"\x89PNG" else "image/jpeg"),
+                        types.Part.from_text(text=build_infographic_verify_prompt())])],
+                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0))
+                import json as _json
+                _iv_issues = compare_infographic(_json.loads(getattr(_iv, "text", "") or ""),
+                                                 product_set.count if product_set is not None and product_set.confident else 0)
+                infographic_check = "failed" if _iv_issues else "passed"
+            except Exception:
+                infographic_check, _iv_issues = "unavailable", ["the infographic check could not be completed"]
+            if _iv_issues:
+                qa_warnings = re.sub(r"[^\x20-\x7e]", "?", "; ".join(w for w in (qa_warnings or "", "Infographic check: " + "; ".join(_iv_issues[:4])) if w))[:240]
         if category in ("lifestyle", "closeup") and gate_enabled():
             _qa_model = os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip()
             _verify = None
@@ -1607,7 +2031,29 @@ Generate ONE clean dimension image using Gemini.
                     result_bytes, response, _verify,
                 )
                 qa_header = str(_qa_report.get("final", ""))[:60]
+                if category == "lifestyle":
+                    qa_warnings = qa_warning_header(_qa_report)
         # DEMAISON_QA_GATE_V1_END
+        # DEMAISON_PRODUCT_PROTECTION_V4: put the ORIGINAL product pixels back where Gemini left the plate (free).
+        if plate is not None:
+            import asyncio
+            try:
+                protection = await asyncio.to_thread(product_plate.restore, plate, result_bytes)
+            except Exception as pexc:
+                protection = product_plate.Protection(status="unavailable", issues=[f"restoration failed ({type(pexc).__name__})"])
+            print(f"[MAISON STUDIO] {sku}/{category} product protection: {protection.status} issues={protection.issues} "
+                  f"warnings={protection.warnings} metrics={protection.metrics}", flush=True)
+            if protection.image is not None and protection.status == "restored":
+                _pbuf = BytesIO()
+                protection.image.save(_pbuf, "PNG")
+                result_bytes = _pbuf.getvalue()
+            _pw = "; ".join(protection.issues + protection.warnings)
+            if _pw:
+                qa_warnings = re.sub(r"[^\x20-\x7e]", "?", "; ".join(w for w in (_pw, qa_warnings or "") if w))[:240]
+            if protection.status == "failed" and category == "infographic":
+                infographic_check = "failed"
+        elif protection_note and category in ("infographic", "lifestyle"):
+            print(f"[MAISON STUDIO] {sku}/{category} {protection_note}", flush=True)
         closeup_qa_header = None
         with Image.open(BytesIO(result_bytes)) as generated:
 
@@ -1666,10 +2112,11 @@ Generate ONE clean dimension image using Gemini.
 
             model,
 
-            True,
+            (multi_verdict is None or multi_verdict.status != "failed") and single_dim_status != "failed"
+            and infographic_check != "failed",
 
-            int(getattr(usage, "prompt_token_count", 0) or 0) + qa_extra_usage[0],
-            int(getattr(usage, "candidates_token_count", 0) or 0) + qa_extra_usage[1],
+            # DEMAISON_USAGE_METER_V1: every request of this generation (image, analysis, review, retry)
+            *_meter_tokens(meter),
 
             variation=variation,
 
@@ -1678,11 +2125,36 @@ Generate ONE clean dimension image using Gemini.
         response_headers = {"Cache-Control": "no-store"}
         response_headers["X-DeMaison-SKU"] = str(sku)[:180]
         response_headers["X-DeMaison-Category"] = str(category)[:60]
+        if multi_items is not None:
+            response_headers["X-DeMaison-Dimension-Mode"] = "gemini-multi-item"
+            response_headers["X-DeMaison-Dimension-Verified"] = multi_verdict.status
+        elif single_dim_spec is not None:
+            response_headers["X-DeMaison-Dimension-Mode"] = "gemini-single"
+            if single_dim_status:
+                response_headers["X-DeMaison-Dimension-Verified"] = single_dim_status
+        if category == "infographic":
+            response_headers["X-DeMaison-Infographic-Theme"] = infographic_theme_key
+            if infographic_recipe is not None:
+                response_headers["X-DeMaison-Infographic-Design"] = (
+                    f"{infographic_recipe['index']};{infographic_recipe['family']};{infographic_recipe['variant']}")
+            if infographic_check:
+                response_headers["X-DeMaison-Infographic-Check"] = infographic_check
+        if product_set is not None:
+            response_headers["X-DeMaison-Product-Count"] = (
+                f"{product_set.count}:{'confirmed' if product_set.confident else 'uncertain'}")
+        if multi_local is not None:
+            response_headers["X-DeMaison-Dimension-Checks"] = multi_local.status + (";restored" if multi_restored else "")
+        if category in ("infographic", "lifestyle"):
+            response_headers["X-DeMaison-Product-Protection"] = (
+                protection.header() if protection is not None else
+                ("unavailable" if product_plate.enabled() else "off"))
         if closeup_qa_header:
             response_headers["X-Closeup-QA"] = closeup_qa_header
             response_headers["X-Closeup-Mode"] = closeup_mode
         if qa_header:
             response_headers["X-DeMaison-QA"] = qa_header
+        if qa_warnings:
+            response_headers["X-DeMaison-QA-Warnings"] = qa_warnings
         return Response(
 
             content=output.getvalue(),
@@ -1694,8 +2166,14 @@ Generate ONE clean dimension image using Gemini.
         )
 
     except Exception as exc:
+        if multi_items is not None and isinstance(exc, HTTPException):
+            raise
+        if multi_items is not None and isinstance(exc, mid.MultiItemError):
+            # Validation problems are the seller's to fix: HTTP 422, never a 502.
+            raise HTTPException(422, detail={"code": exc.code, "message": str(exc)})
 
-        maison_record(sku, category, model, False, variation=variation)
+        # DEMAISON_USAGE_METER_V1: tokens already spent before the failure (analysis, mapping check ...) are kept.
+        maison_record(sku, category, model, False, *_meter_tokens(meter), variation=variation)
         print(f"[MAISON STUDIO] {sku}/{category}: {exc}", flush=True)
 
         raise HTTPException(

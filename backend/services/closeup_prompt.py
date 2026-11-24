@@ -32,6 +32,7 @@ STEP 3 - PHOTOGRAPHIC QUALITY
 - The whole selected feature is crisp (focus-stacked look), with real micro-texture and clean defined edges. Only distant context may soften.
 - Large soft key light plus a thin rim or edge light so contours separate from the backdrop; controlled specular highlights. On black or dark products use grazing and rim light so form, texture, seams and edges read clearly, without lifting black to grey and without flat lighting.
 - True colours and true finish. No waxy smoothing, no sharpening halos, no noise, no invented texture.
+- Material-aware light: on polished, mirror-like or plated metal (silver, chrome, brass, gold) use large diffused sources and smooth gradient reflections so engravings, cut-outs and edges read clearly, with no blown-out highlights and no black mirror patches; on glass keep true transparency and crisp edges; on wood, stone, ceramic, leather and textiles rake the light gently across the surface to reveal the real grain, glaze, stitching or weave.
 - Background: seamless clean WHITE studio backdrop, fading at most to very light grey. Never a mid-grey or dark backdrop. Only a subtle natural shadow. No props, surfaces, hands or scenery.
 
 FIDELITY (overrides every style instruction above)
@@ -58,6 +59,7 @@ KEEP (do not change)
 IMPROVE
 - Crisp focus across the whole feature, real micro-texture, clean defined edges. No waxy smoothing, no sharpening halos, no noise, no invented texture.
 - Professional studio lighting: large soft key light plus a thin rim or edge light that separates the product from the backdrop. On black or dark products use grazing and rim light so seams, edges, texture and form are clearly readable, without turning black to grey.
+- Material-aware light: on polished, mirror-like or plated metal (silver, chrome, brass, gold) use large diffused sources and smooth gradient reflections so engravings, cut-outs and edges read clearly, with no blown-out highlights and no black mirror patches; on glass keep true transparency and crisp edges; on wood, stone, ceramic, leather and textiles rake the light gently across the surface to reveal the real grain, glaze, stitching or weave.
 - Replace the background with a seamless clean WHITE studio backdrop (at most a very light grey fade) and a subtle natural shadow. Remove dust, fingerprints and stray reflections from the backdrop. No props, surfaces, hands or scenery.
 - If a tiny detail is not clearly resolved in the reference, keep it soft and truthful; never fabricate it.
 

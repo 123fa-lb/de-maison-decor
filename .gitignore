@@ -58,3 +58,24 @@ test_*.py
 .pytest_cache/
 .mypy_cache/
 
+
+# Local backups
+*.backup*
+*.bak*
+*.before-*
+*.current-save
+*_BACKUP.py
+before-flux-restore/
+
+# Local environment
+.env
+.env.*
+!.env.example
+.venv/
+node_modules/
+__pycache__/
+.pytest_cache/
+dist/
+*.zip
+
+backend/data/generated_history/

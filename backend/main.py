@@ -16,6 +16,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_origins=allowed_origins(),
     allow_methods=["*"], allow_headers=["*"],
+    # DEMAISON_CORS_HEADERS_V1: X-DeMaison-Dimension-Verified was missing, so the browser hid the verification
+    # result from the frontend and a FAILED multi-item image could still be approved.
+    expose_headers=["X-DeMaison-QA", "X-DeMaison-QA-Warnings", "X-DeMaison-Dimension-Mode", "X-DeMaison-Dimension-Warnings", "X-DeMaison-Pieces",
+                    "X-DeMaison-Dimension-Verified", "X-Closeup-QA", "X-Closeup-Mode", "X-DeMaison-Infographic-Theme", "X-DeMaison-Infographic-Design",
+                    "X-DeMaison-Infographic-Check", "X-DeMaison-Product-Count", "X-DeMaison-Dimension-Checks",
+                    "X-DeMaison-Product-Protection"],
 )
 
 @app.get("/")

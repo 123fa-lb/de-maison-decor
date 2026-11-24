@@ -81,7 +81,7 @@ function groupedProducts(entries, type) {
     const key = clean(sku);
     if (!groups.has(key)) groups.set(key, {
       id: crypto.randomUUID(), sku: key, files: [], counts: blankCounts(),
-      dimensions: { width: '', height: '', depth: '', unit: 'cm' }, note: '', selected: true, infographicText: '', autoColourCorrection: false
+      dimensions: { width: '', height: '', depth: '', diameter: '', unit: 'cm' }, multiItem: false, items: [], note: '', selected: true, infographicText: '', infographicTheme: 'luxury', autoColourCorrection: false
     });
     groups.get(key).files.push(item.file);
   }
@@ -106,6 +106,7 @@ function StudioApp({ onLogout }) {
   const [balance, setBalance] = useState(() => readSaved('dmd_balance_v1', { amount: '', date: '' }));
   const [balanceEdit, setBalanceEdit] = useState(''), [confirm, setConfirm] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [piecePreview, setPiecePreview] = useState({ productId: '', url: '', busy: false }); // DEMAISON_MULTI_ITEM_DIMENSIONS_V1
   const selected = products.filter(p => p.selected);
   const total = selected.reduce((s, p) => s + Object.values(p.counts).reduce((a, v) => a + v, 0), 0);
   const approved = results.filter(r => r.approved);
@@ -140,6 +141,54 @@ function StudioApp({ onLogout }) {
   function patch(id, data) { setProducts(prev => prev.map(p => p.id === id ? { ...p, ...data } : p)); }
   function quantity(id, key, delta) { setProducts(prev => prev.map(p => p.id === id ? { ...p, counts: { ...p.counts, [key]: Math.max(0, Math.min(30, p.counts[key] + delta)) } } : p)); }
   function applyPreset(type) { const counts = type === 'A' ? { white: 4, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 } : { white: 4, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 }; setProducts(prev => prev.map(p => p.selected ? { ...p, counts: { ...counts } } : p)); }
+  // DEMAISON_MULTI_ITEM_DIMENSIONS_V1: optional per-item measurements; the single-product flow is unchanged.
+  const blankItem = () => ({ id: crypto.randomUUID(), name: '', length: '', width: '', height: '', unit: 'cm', piece: '' });
+  const itemsPayload = items => items.map(({ id, ...rest }) => ({ ...rest, name: rest.name.trim() }));
+  function multiItemIssue(p) {
+    const items = p.items || [];
+    if (items.length < 2) return `SKU ${p.sku}: multi-item mode needs at least 2 items.`;
+    const names = new Set();
+    for (const [n, i] of items.entries()) {
+      const name = i.name.trim();
+      if (!name) return `SKU ${p.sku}: enter a name for item ${n + 1}.`;
+      if (names.has(name.toLowerCase())) return `SKU ${p.sku}: item names must be unique ("${name}").`;
+      names.add(name.toLowerCase());
+      if (!(Number(i.length) > 0) || !(Number(i.width) > 0)) return `SKU ${p.sku}: enter a real Length and Width for "${name}".`;
+    }
+    const pieces = items.filter(i => String(i.piece).trim() !== '').length;
+    if (pieces && pieces !== items.length) return `SKU ${p.sku}: enter a Piece # for every item or for none.`;
+    return '';
+  }
+  function multiItemPanel(p) {
+    const items = p.items || [];
+    const setItems = next => patch(p.id, { items: next });
+    const change = (id, key, value) => setItems(items.map(i => i.id === id ? { ...i, [key]: value } : i));
+    return <div className="dimension" style={{ marginTop: 10 }}>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+        <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={!!p.multiItem}
+          onChange={e => patch(p.id, { multiItem: e.target.checked, items: e.target.checked && !items.length ? [blankItem(), blankItem()] : items })} />
+        <span style={{ display: 'inline' }}>Multi-item set: enter each piece's own measurements (Dimension images only)</span>
+      </label>
+      {p.multiItem && <>
+        <label style={{ display: "block", marginTop: 8 }}>Additional dimension instructions (optional)<textarea maxLength={600} style={{ width: "100%", minHeight: 64 }} value={p.dimensionNote || ""} placeholder="Describe item order or measurement line placement" onChange={e => patch(p.id, { dimensionNote: e.target.value })} /></label>
+        <span style={{ marginTop: 6 }}>List the items in the order they appear in the photo (left to right). The products are taken from your photo and every line and label is drawn from your exact values, then checked automatically. Dimension images use no image credits; the piece check and preview are free too. Images that fail verification are flagged and cannot be approved. Optional Piece # maps an item to a numbered piece from the preview.</span>
+        {items.map(i => <div key={i.id} style={{ marginTop: 8 }}>
+          <input placeholder="Item name" maxLength={40} value={i.name} onChange={e => change(i.id, 'name', e.target.value)} />
+          <select value={i.unit} onChange={e => change(i.id, 'unit', e.target.value)}><option value="cm">cm</option><option value="mm">mm</option><option value="in">in</option></select>
+          <input type="number" step="any" min="0" placeholder="Length" value={i.length} onChange={e => change(i.id, 'length', e.target.value)} />
+          <input type="number" step="any" min="0" placeholder="Width" value={i.width} onChange={e => change(i.id, 'width', e.target.value)} />
+          <input type="number" step="any" min="0" placeholder="Height/Depth (optional)" value={i.height} onChange={e => change(i.id, 'height', e.target.value)} />
+          <input type="number" step="1" min="1" placeholder="Piece # (optional)" value={i.piece} onChange={e => change(i.id, 'piece', e.target.value)} />
+          <button type="button" className="secondary" style={{ gridColumn: '1 / -1' }} onClick={() => setItems(items.filter(x => x.id !== i.id))}>Remove item</button>
+        </div>)}
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <button type="button" className="secondary" disabled={items.length >= 8} onClick={() => setItems([...items, blankItem()])}>+ Add item</button>
+          <button type="button" className="secondary" disabled={piecePreview.busy || !p.files.length} onClick={() => previewPieces(p)}>{piecePreview.busy ? 'Detecting...' : 'Preview piece numbers'}</button>
+        </div>
+        {piecePreview.productId === p.id && piecePreview.url && <img src={piecePreview.url} alt="Detected pieces" style={{ maxWidth: 320, marginTop: 8, borderRadius: 8 }} />}
+      </>}
+    </div>;
+  }
   function validate() {
     if (!selected.length) return 'Select at least one SKU.';
     if (!total) return 'Set at least one image quantity.';
@@ -147,16 +196,15 @@ function StudioApp({ onLogout }) {
     // Do not misrepresent unseen surfaces as guaranteed physically accurate.
     for (const p of selected) {
       if (!p.files.length) return `SKU ${p.sku}: upload at least one genuine product photo.`;
-      if (Number(p.counts.dimension || 0) > 0 && ['width', 'height'].some(k => !(Number(p.dimensions[k]) > 0)))
-        return `Enter real Length and Height for ${p.sku}. Breadth is optional.`;
+      if (Number(p.counts.dimension || 0) > 0 && p.multiItem) { const issue = multiItemIssue(p); if (issue) return issue; }
+      else if (Number(p.counts.dimension || 0) > 0 && !['width', 'height', 'depth', 'diameter'].some(k => Number(p.dimensions[k]) > 0))
+        return `Enter at least one real measurement (Length, Breadth, Height or Diameter) for ${p.sku}. Only the values you enter are drawn.`;
     }
     return '';
   }
 
-  async function requestImage(p, type, number) {
-    // DEMAISON_CLIENT_FINAL_V10: front / side / top / three-quarter order.
-    const form = new FormData();
-    const ranked = [...p.files].sort((a, b) => {
+  function rankFiles(files) {
+    return [...files].sort((a, b) => {
       const rank = f => {
         const n = f.name.toLowerCase();
         if (/front|^1[._ -]/.test(n)) return 1;
@@ -167,6 +215,24 @@ function StudioApp({ onLogout }) {
       };
       return rank(a) - rank(b);
     });
+  }
+  async function previewPieces(p) {
+    setPiecePreview(old => ({ ...old, busy: true })); setError('');
+    try {
+      const first = rankFiles(p.files)[0];
+      const form = new FormData();
+      form.append('files', first, first.name); form.append('category', 'dimension'); form.append('sku', p.sku);
+      form.append('items_json', JSON.stringify({ preview: true, count: (p.items || []).length })); // V4: same split as generation
+      const r = await authFetch(`${API}/api/studio/generate`, { method: 'POST', body: form });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((d.detail && d.detail.message) || `Piece preview failed (HTTP ${r.status}).`); }
+      const blob = await r.blob();
+      setPiecePreview(old => { if (old.url) URL.revokeObjectURL(old.url); return { productId: p.id, url: URL.createObjectURL(blob), busy: false }; });
+    } catch (e) { setError(e.message); setPiecePreview(old => ({ ...old, busy: false })); }
+  }
+  async function requestImage(p, type, number, opts = {}) {
+    // DEMAISON_CLIENT_FINAL_V10: front / side / top / three-quarter order.
+    const form = new FormData();
+    const ranked = rankFiles(p.files);
     // V11.2: prefer a matching supplied angle, but accept just one photo.
     const preferred = type === 'white' && ranked.length >= number ? ranked[number - 1] : ranked[0];
     const sourceFiles = preferred ? [preferred, ...ranked.filter(f => f !== preferred)] : [];
@@ -180,12 +246,36 @@ function StudioApp({ onLogout }) {
       extraInstructions.push('For this infographic, use ONLY the following client-provided wording for visible text. Do not invent specifications, measurements, claims, or additional text: ' + p.infographicText.trim());
     }
     const combinedNote = [p.note, ...extraInstructions].filter(Boolean).join('\n');
-    form.append('category', type); form.append('sku', p.sku); form.append('note', combinedNote);
-    ['width', 'height', 'depth', 'unit'].forEach(k => form.append(k, p.dimensions[k] || (k === 'unit' ? 'cm' : '')));
+    form.append('category', type); form.append('sku', p.sku); form.append('note', type === 'dimension' && p.multiItem ? [p.dimensionNote, combinedNote].filter(Boolean).join('\n') : combinedNote);
+    ['width', 'height', 'depth', 'diameter', 'unit'].forEach(k => form.append(k, p.dimensions[k] || (k === 'unit' ? 'cm' : '')));
     form.append('variation', String(number));
+    if (type === 'dimension' && p.multiItem) form.append('items_json', JSON.stringify(itemsPayload(p.items || [])));
+    if (type === 'infographic') form.append('infographic_theme', p.infographicTheme || 'luxury'); // DEMAISON_INFOGRAPHIC_THEMES_V1
+    // DEMAISON_INFOGRAPHIC_DESIGNS_V3: design number - Generate starts at the chosen type (image N -> N-1), every
+    // Regenerate sends the next number, so each click is ONE new, structurally different design.
+    if (type === 'infographic') form.append('infographic_design', String(opts.designIndex ?? (number - 1)));
+    // DEMAISON_PRODUCT_COUNT_V2: the seller's own item count corroborates the automatic product count.
+    const setItems = p.multiItem ? itemsPayload(p.items || []) : [];
+    if ((type === 'infographic' || type === 'lifestyle') && setItems.length >= 2) form.append('set_count', String(setItems.length));
     const r = await authFetch(`${API}/api/studio/generate`, { method: 'POST', body: form });
-    if (!r.ok) { const detail = await r.json().catch(() => ({})); throw new Error(`Image creation request failed (HTTP ${r.status}). Check backend logs.`); }
-    return r.blob();
+    if (!r.ok) {
+      const detail = await r.json().catch(() => ({}));
+      if ((r.status === 422 || r.status === 503) && type === 'dimension' && p.multiItem && detail.detail && detail.detail.message) throw new Error(`${p.sku} multi-item dimensions: ${detail.detail.message}`);
+      // Seller-correctable 422 (e.g. an invalid dimension value): show the server's message, no credits were used.
+      if (r.status === 422 && typeof detail.detail === 'string' && detail.detail) throw new Error(`${p.sku} ${type}: ${detail.detail}`);
+      throw new Error(`Image creation request failed (HTTP ${r.status}). Check backend logs.`);
+    }
+    const out = await r.blob();
+    const warn = r.headers.get('X-DeMaison-QA-Warnings') || r.headers.get('X-DeMaison-Dimension-Warnings');
+    if (warn) out.maisonWarning = warn;
+    const verified = r.headers.get('X-DeMaison-Dimension-Verified'); // multi-item dimension: passed | failed | unavailable
+    if (verified) out.maisonVerification = verified;
+    // DEMAISON_PRODUCT_PROTECTION_V4: the original products could not be restored / an extra product was found.
+    const protection = r.headers.get('X-DeMaison-Product-Protection') || '';
+    if (protection.startsWith('failed')) out.maisonVerification = 'failed';
+    const design = r.headers.get('X-DeMaison-Infographic-Design'); // "index;family;variant"
+    if (design) out.maisonDesign = design;
+    return out;
   }
   async function composeFromWhite(p, type, heroBlob) {
     // DEMAISON_CLIENT_FINAL_V10: local Pillow composition, ZERO Gemini credits.
@@ -211,8 +301,8 @@ function StudioApp({ onLogout }) {
       let success = false;
       try {
         const blob = await requestImage(p, cat.key, i);
-        const item = { id: crypto.randomUUID(), productId: p.id, sku: p.sku, category: cat.key, categoryTitle: cat.title, number: i, blob, url: imageURL(blob), approved: false };
-        made.push(item); setResults([...made]); window.dispatchEvent(new Event('maison-history-updated')); success = true;
+        const item = { id: crypto.randomUUID(), productId: p.id, sku: p.sku, category: cat.key, categoryTitle: cat.title, number: i, blob, url: imageURL(blob), approved: false, warning: blob.maisonWarning || '', verification: blob.maisonVerification || '', designIndex: cat.key === 'infographic' ? i - 1 : undefined, design: blob.maisonDesign || '' };
+        made.push(item); setResults([...made]); window.dispatchEvent(new Event('maison-history-updated')); success = blob.maisonVerification !== 'failed';
       } catch (e) { log.push(`${p.sku} / ${cat.title}: ${e.message}`); setError(log.join(' | ')); break generationLoop; }
       const after = await authFetch(`${API}/api/maison/usage`).then(r => r.ok ? r.json() : null).catch(() => null);
       const row = { id: crypto.randomUUID(), date: new Date().toLocaleString(), sku: p.sku, category: cat.title, image: i, success,
@@ -228,10 +318,12 @@ function StudioApp({ onLogout }) {
     setWorking(true); setError('');
     const before = await authFetch(`${API}/api/maison/usage`).then(r => r.ok ? r.json() : null).catch(() => null);
     let success = false;
-    try { const blob = await requestImage(p, item.category, item.number); const url = imageURL(blob);
-      setResults(old => old.map(r => r.id === item.id ? { ...r, blob, url, approved: false } : r));
+    // DEMAISON_INFOGRAPHIC_DESIGNS_V3: an infographic regeneration asks for the NEXT design (one image per click).
+    const nextDesign = item.category === 'infographic' ? (item.designIndex ?? item.number - 1) + 1 : undefined;
+    try { const blob = await requestImage(p, item.category, item.number, { designIndex: nextDesign }); const url = imageURL(blob);
+      setResults(old => old.map(r => r.id === item.id ? { ...r, blob, url, approved: false, warning: blob.maisonWarning || '', verification: blob.maisonVerification || '', designIndex: nextDesign, design: blob.maisonDesign || '' } : r));
       // Keep old URL alive until after state change so displayed image does not flash.
-      setTimeout(() => URL.revokeObjectURL(item.url), 1000); success = true;
+      setTimeout(() => URL.revokeObjectURL(item.url), 1000); success = blob.maisonVerification !== 'failed';
     } catch (e) { setError(e.message); }
     const after = await authFetch(`${API}/api/maison/usage`).then(r => r.ok ? r.json() : null).catch(() => null);
     setUsageHistory(prev => [{ id: crypto.randomUUID(), date: new Date().toLocaleString(), sku: p.sku, category: item.categoryTitle + ' (retry)', image: item.number, success,
@@ -298,6 +390,15 @@ function StudioApp({ onLogout }) {
                         <input value={p.infographicText || ''} maxLength={1000} placeholder="Type your infographic wording..." onChange={e => patch(p.id, { infographicText: e.target.value })} style={{ width: '100%', minWidth: 0, height: 36, boxSizing: 'border-box', padding: '7px 10px', borderRadius: 8, background: '#14171c', color: '#f4f0e8', border: '1px solid #55525a', font: 'inherit' }} />
                       </label>
                     </div>
+                    {/* DEMAISON_INFOGRAPHIC_THEMES_V1: minimal theme selector, same styling as the existing controls. */}
+                    <label style={{ display: 'grid', gap: 4, minWidth: 0, fontSize: 12, color: '#e8d7bc' }}>
+                      <span>Infographic Layout</span>
+                      <select value={p.infographicTheme || 'luxury'} onChange={e => patch(p.id, { infographicTheme: e.target.value })} style={{ width: '100%', height: 36, minWidth: 0, boxSizing: 'border-box', padding: '6px 9px', borderRadius: 8, background: '#23262d', color: '#e8c995', border: '1px solid #65543d' }}>
+                        <option value="luxury">Type 1 - Luxury Product Feature (default)</option>
+                        <option value="editorial">Type 2 - Modern Editorial / Magazine</option>
+                        <option value="story">Type 3 - Product Detail / Visual Storytelling</option>
+                      </select>
+                    </label>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: 10, alignItems: 'end' }}>
                       <label style={{ display: 'grid', gap: 4, minWidth: 0, fontSize: 12, color: '#e8d7bc' }}>
                         <span>Home Decor — Quick Examples</span>
@@ -317,16 +418,16 @@ function StudioApp({ onLogout }) {
                       }} style={{ height: 36, border: '1px solid #b58b51', background: '#342a1c', color: '#f1ce96', borderRadius: 8, cursor: 'pointer', padding: '6px 14px', fontWeight: 600, fontSize: 12 }}>+ Add selected example</button>
                     </div>
                   </section>
-                  <div className="dimension"><span>Dimensions (needed only for Dimension images)</span><div>{[{ key: 'width', label: 'Length (L)' }, { key: 'depth', label: 'Breadth (B)' }, { key: 'height', label: 'Height (H)' }].map(({ key, label }) => <input key={key} type="number" step="any" min="0" value={p.dimensions[key]} placeholder={label} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, [key]: e.target.value } })} />)}<select value={p.dimensions.unit} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, unit: e.target.value } })}><option value="cm">cm</option><option value="mm">mm</option><option value="in">in</option></select></div></div></div></section>)}</div>
+                  <div className="dimension"><span>Dimensions (needed only for Dimension images)</span><div>{[{ key: 'width', label: 'Length (L)' }, { key: 'depth', label: 'Breadth (B)' }, { key: 'height', label: 'Height (H)' }, { key: 'diameter', label: 'Diameter (Ø, optional)' }].map(({ key, label }) => <input key={key} type="number" step="any" min="0" value={p.dimensions[key]} placeholder={label} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, [key]: e.target.value } })} />)}<select value={p.dimensions.unit} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, unit: e.target.value } })}><option value="cm">cm</option><option value="mm">mm</option><option value="in">in</option></select></div></div>{multiItemPanel(p)}</div></section>)}</div>
             <div className="bottom-actions"><span>{selected.length} SKUs · {total} requested images</span><button className="primary" onClick={() => { const issue = validate(); if (issue) setError(issue); else { setError(''); setConfirm(true); } }}><Sparkles size={17} /> Create {total} images</button></div></>}
           {step === 3 && <section className="progress-panel"><div className="pulse"><Sparkles size={30} /></div><h2>{working ? 'Creating your images' : 'Generation finished'}</h2><p>{message}</p><strong>{progress.done} / {progress.total}</strong><progress value={progress.done} max={progress.total || 1} /><small>Keep this tab open until complete.</small>{completed && <button className="primary" onClick={() => setStep(4)}>Review images <ChevronRight size={16} /></button>}</section>}
           {step === 4 && <><div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved / {results.length} created · {message}</p></div><div className="review-btns"><button className="secondary" onClick={() => setResults(prev => prev.map(r => ({ ...r, approved: true })))} disabled={!results.length}>Approve all</button><button className="primary" onClick={exportZip} disabled={!approved.length}><Download size={16} /> Download SKU ZIP ({approved.length})</button></div></div>
             <div className="filterline"><button className={categoryFilter === 'all' ? 'chosen' : ''} onClick={() => setCategoryFilter('all')}>All images</button>{CATEGORIES.map(c => <button key={c.key} className={categoryFilter === c.key ? 'chosen' : ''} onClick={() => setCategoryFilter(c.key)}>{c.title}</button>)}</div>
-            <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}</small><div><button className={`approve ${r.approved ? 'approved' : ''}`} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title="Regenerate (uses credits)" onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
+            <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}{r.design && <span style={{ color: '#c9b48f' }}> · {designLabel(r.design)}</span>}</small>{r.verification === 'failed' && <small style={{ color: '#e5484d', display: 'block', fontWeight: 600 }}>{r.category === 'dimension' ? '✖ Measurements NOT verified - do not approve. Regenerate (uses credits) or correct the item list.' : '✖ Products NOT verified against the original photo - do not approve. Regenerate (uses credits).'}</small>}{r.warning && <small title={r.warning} style={{ color: '#e0b25a', display: 'block' }}>⚠ Check this image: {r.warning}</small>}<div><button className={`approve ${r.approved ? 'approved' : ''}`} disabled={r.verification === 'failed'} title={r.verification === 'failed' ? (r.category === 'dimension' ? 'Measurement verification failed' : 'Product verification failed') : undefined} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title={r.category === 'infographic' ? 'Regenerate with a new design (one image, uses credits)' : 'Regenerate (uses credits)'} onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
             {!results.length && <div className="notice">No images were created. Check the error message and backend.</div>}
             <div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Back to SKU settings</button><button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Export approved images</button></div></>}
           <ErrorText value={error} />
-          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. This makes 8 PAID Gemini image requests per SKU (including infographic and dimensions). No automatic paid retries. Single photo is accepted; unseen AI-generated views are estimates, not exact scans.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
+          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. Each requested image is one PAID Gemini image request, plus small text-only analysis/verification requests for some categories. Close-up may make at most one automatic corrective image request when its quality check finds a wrong or invented feature (set DEMAISON_QA_RETRY=0 to disable); no other category retries automatically. Single photo is accepted; unseen AI-generated views are estimates, not exact scans.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
         </>}
       </div>
       <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => { setPage('usage'); refreshUsage(); }}><BarChart3 size={19} /> Usage</button></nav>
@@ -334,6 +435,13 @@ function StudioApp({ onLogout }) {
   </div>;
 }
 
+
+// DEMAISON_INFOGRAPHIC_DESIGNS_V3: "index;family;variant" -> short card label.
+const DESIGN_FAMILIES = { luxury: 'Type 1 Luxury', editorial: 'Type 2 Editorial', story: 'Type 3 Storytelling' };
+function designLabel(value) {
+  const [index, family, variant] = String(value || '').split(';');
+  return `Design ${Number(index) + 1}: ${DESIGN_FAMILIES[family] || family} ${variant || ''}`.trim();
+}
 
 export default function App() {
   return <AuthGate>{(logout) => <StudioApp onLogout={logout} />}</AuthGate>;
