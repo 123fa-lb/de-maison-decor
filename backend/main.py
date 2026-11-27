@@ -18,10 +18,12 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"],
     # DEMAISON_CORS_HEADERS_V1: X-DeMaison-Dimension-Verified was missing, so the browser hid the verification
     # result from the frontend and a FAILED multi-item image could still be approved.
-    expose_headers=["X-DeMaison-QA", "X-DeMaison-QA-Warnings", "X-DeMaison-Dimension-Mode", "X-DeMaison-Dimension-Warnings", "X-DeMaison-Pieces",
+    # DEMAISON_CLIENT_MESSAGES_V5: the app shows X-DeMaison-Review / X-DeMaison-Client-Message (professional text);
+    # technical diagnostics (X-DeMaison-QA-Warnings ...) are no longer exposed to the browser - see the backend log.
+    expose_headers=["X-DeMaison-QA", "X-DeMaison-Dimension-Mode", "X-DeMaison-Pieces",
                     "X-DeMaison-Dimension-Verified", "X-Closeup-QA", "X-Closeup-Mode", "X-DeMaison-Infographic-Theme", "X-DeMaison-Infographic-Design",
                     "X-DeMaison-Infographic-Check", "X-DeMaison-Product-Count", "X-DeMaison-Dimension-Checks",
-                    "X-DeMaison-Product-Protection"],
+                    "X-DeMaison-Review", "X-DeMaison-Client-Message", "X-DeMaison-White-Mode"],
 )
 
 @app.get("/")
@@ -31,6 +33,16 @@ def home():
 @app.get("/api/health")
 def health():
     return {"success": True, "message": "Maison Studio backend connected"}
+
+
+# DEMAISON_MEMORY_V5: login-protected memory status, to verify the Render instance after deployment.
+@app.get("/api/maison/memory")
+def memory_status():
+    from backend.services import memory_guard
+    rss, peak = memory_guard.usage_mb()
+    return {"rss_mb": round(rss, 1) if rss else None, "peak_mb": round(peak, 1) if peak else None,
+            "low_memory_mode": memory_guard.low_memory_mode(),
+            "heavy_segmentation_model_loaded": memory_guard.rembg_loaded()}
 
 @app.post("/api/generate/white")
 def generate_white(file: UploadFile = File(...)):
@@ -43,7 +55,9 @@ def generate_white(file: UploadFile = File(...)):
         with Image.open(BytesIO(content)) as source:
             if source.width * source.height > 50_000_000:
                 raise HTTPException(413, "Image dimensions too large")
-            result = process_white(source)
+            from backend.services import memory_guard
+            with memory_guard.heavy_section("white-endpoint"):
+                result = process_white(source)
         output = BytesIO()
         result.save(output, format="JPEG", quality=95, subsampling=0)
         output.seek(0)
@@ -56,7 +70,7 @@ def generate_white(file: UploadFile = File(...)):
         raise HTTPException(422, str(exc))
     except Exception as exc:
         print(f"[Maison] White background error: {exc}", flush=True)
-        raise HTTPException(500, "Background removal failed. Check backend terminal for details.")
+        raise HTTPException(500, "Image generation could not be completed. Please try again.")
 
 
 # Maison Studio: local CPU white-background generation
@@ -69,9 +83,11 @@ from starlette.concurrency import run_in_threadpool
 def _generate_white_image(data: bytes) -> bytes:
     from backend.services.white_background import process_white
 
+    from backend.services import memory_guard
     with Image.open(BytesIO(data)) as source:
         source = ImageOps.exif_transpose(source)
-        result = process_white(source)
+        with memory_guard.heavy_section("white-test"):
+            result = process_white(source)
 
     output = BytesIO()
     result.convert("RGB").save(

@@ -144,7 +144,7 @@ def spread_pieces(image, rgba, ordered, min_gap=None):
     min_x = min(0, min(s_[0] for s_ in shifts)); min_y = min(0, min(s_[1] for s_ in shifts))
     max_x = max(0, max(s_[0] for s_ in shifts)); max_y = max(0, max(s_[1] for s_ in shifts))
     W, H = w + max_x - min_x, h + max_y - min_y
-    src = np.asarray(image.convert("RGB"), np.float32)
+    src = np.asarray(image.convert("RGB"))                       # V5: uint8; float only per blended pixel
     src_a = np.asarray(rgba.getchannel("A"), np.float32) / 255.0
     k = max(3, int(round(0.003 * max(h, w))) | 1)
     out_rgb = np.full((H, W, 3), 255.0, np.float32)
@@ -156,12 +156,19 @@ def spread_pieces(image, rgba, ordered, min_gap=None):
         a = np.maximum(src_a * own, p.mask.astype(np.float32))
         x0, y0 = sh[0] - min_x, sh[1] - min_y
         region = (slice(y0, y0 + h), slice(x0, x0 + w))
-        out_rgb[region] = src * a[..., None] + out_rgb[region] * (1.0 - a[..., None])
+        # DEMAISON_MEMORY_V5: blend only where this piece has alpha (a == 0 leaves the pixel unchanged anyway)
+        ys_, xs_ = np.nonzero(a)
+        dst = out_rgb[region]
+        av = a[ys_, xs_][:, None]
+        dst[ys_, xs_] = src[ys_, xs_].astype(np.float32) * av + dst[ys_, xs_] * (1.0 - av)
+        del ys_, xs_, av
         out_a[region] = np.maximum(out_a[region], a)
         m = np.zeros((H, W), bool)
         m[region] = p.mask
         pieces.append(_P(p.number, m))
-    new_image = Image.fromarray(np.clip(out_rgb, 0, 255).astype(np.uint8))
+    np.clip(out_rgb, 0, 255, out=out_rgb)                         # V5: in place (same values)
+    new_image = Image.fromarray(out_rgb.astype(np.uint8))
+    del out_rgb, src
     new_rgba = new_image.convert("RGBA")
     new_rgba.putalpha(Image.fromarray(np.clip(out_a * 255, 0, 255).astype(np.uint8)))
     return new_image, new_rgba, pieces, [tuple(map(int, s_)) for s_ in shifts]
@@ -192,8 +199,10 @@ def build_canvas(image, rgba, ordered, size=CANVAS_SIZE, fill=None, spread=True,
     ox, oy = (size - nw) // 2, (size - nh) // 2
     rgb = np.asarray(image.convert("RGB").crop((x0, y0, x1, y1)).resize((nw, nh), Image.Resampling.LANCZOS), np.float32)
     a = cv2.resize(alpha[y0:y1, x0:x1], (nw, nh), interpolation=cv2.INTER_LINEAR)[..., None]
-    canvas = np.full((size, size, 3), 255.0, np.float32)
-    canvas[oy:oy + nh, ox:ox + nw] = rgb * a + 255.0 * (1.0 - a)
+    canvas = np.full((size, size, 3), 255, np.uint8)             # V5: float maths only in the product region
+    region = rgb * a + 255.0 * (1.0 - a)
+    canvas[oy:oy + nh, ox:ox + nw] = np.clip(region, 0, 255).astype(np.uint8)
+    del region, rgb
     full_alpha = np.zeros((size, size), np.float32)
     full_alpha[oy:oy + nh, ox:ox + nw] = a[..., 0]
     masks = {}
@@ -202,7 +211,7 @@ def build_canvas(image, rgba, ordered, size=CANVAS_SIZE, fill=None, spread=True,
         full = np.zeros((size, size), bool)
         full[oy:oy + nh, ox:ox + nw] = m
         masks[p.number] = full
-    out = Canvas(image=Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)), alpha=full_alpha, masks=masks, size=size)
+    out = Canvas(image=Image.fromarray(canvas), alpha=full_alpha, masks=masks, size=size)
     out.spread = offsets
     from backend.services import multi_item_gemini as mig
     pieces = [_P(n, m) for n, m in sorted(masks.items())]
@@ -487,7 +496,7 @@ def _validate(canvas, image_bytes, items, check):
     # line drawn close to a product is merged into its body by the closing / hole-filling below, and the
     # line is then never measured (found on the client's cutlery reference). Thick dark product parts such as
     # black handles survive the opening and stay product.
-    sat_px = out.max(axis=2).astype(int) - out.min(axis=2).astype(int)
+    sat_px = out.max(axis=2).astype(np.int16) - out.min(axis=2).astype(np.int16)   # V5: int16, same values
     ink_all = (gray < 165) & (sat_px < 70)
     thick = cv2.morphologyEx(ink_all.astype(np.uint8), cv2.MORPH_OPEN,
                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd(0.008 * size),) * 2)) > 0
@@ -554,7 +563,7 @@ def _validate(canvas, image_bytes, items, check):
             check.warnings.append(f"Piece {number} ({name}) differs slightly from the original (match {round(iou * 100)}%)")
     extra = [b for b in blobs if b not in claimed]
     # Black/neutral ink masses smaller than a product are overlapping labels or thick strokes, not objects.
-    sat = out.max(axis=2).astype(int) - out.min(axis=2).astype(int)
+    sat = out.max(axis=2).astype(np.int16) - out.min(axis=2).astype(np.int16)
     smallest = min(int(m.sum()) for m in warped.values())
     ink_masses = [b for b in extra if stats[b, cv2.CC_STAT_AREA] < 0.6 * smallest
                   and np.mean((gray[labels == b] < 110) & (sat[labels == b] < 40)) >= 0.6]
@@ -570,7 +579,7 @@ def _validate(canvas, image_bytes, items, check):
     for m in raw_warped.values():
         body_union |= m
     keep_out = cv2.dilate(body_union.astype(np.uint8), np.ones((_odd(0.004 * size),) * 2, np.uint8)) > 0
-    sat_all = out.max(axis=2).astype(int) - out.min(axis=2).astype(int)
+    sat_all = out.max(axis=2).astype(np.int16) - out.min(axis=2).astype(np.int16)
     ink = (gray < 165) & (sat_all < 70) & ~keep_out
     # Lines are judged against each product AS RENDERED (what the customer sees): a line must follow and span
     # the product in the image. Product changes are judged separately above (shape match). A piece that touches
@@ -666,15 +675,16 @@ def _validate(canvas, image_bytes, items, check):
 
     # ---- marks drawn over products -------------------------------------------------------
     canvas_on_grid = _warp(np.asarray(canvas.image), check.transform, size, nearest=False)
-    cg = cv2.cvtColor(canvas_on_grid, cv2.COLOR_RGB2GRAY).astype(int)
+    cg = cv2.cvtColor(canvas_on_grid, cv2.COLOR_RGB2GRAY).astype(np.int16)
     for number, m in sorted(raw_warped.items()):
         inner = cv2.erode(m.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
         if inner.sum() < 50:
             continue
-        darker = (cg - gray.astype(int) > 90) & inner
+        darker = (cg - gray.astype(np.int16) > 90) & inner
         if darker.mean() > 0 and darker.sum() / inner.sum() > 0.01:
             check.warnings.append(f"Piece {number} ({names.get(number, number)}): lines or marks were drawn over the product")
-        diff = np.abs(canvas_on_grid.astype(int) - out.astype(int))[inner].mean()
+        # V5: only the product's inner pixels, int16 (identical mean, a fraction of the memory)
+        diff = np.abs(canvas_on_grid[inner].astype(np.int16) - out[inner].astype(np.int16)).mean()
         check.metrics[f"colour_diff_{number}"] = round(float(diff), 1)
         if diff > 45:
             check.warnings.append(f"Piece {number} ({names.get(number, number)}): colour or finish changed")

@@ -1,47 +1,49 @@
-# KNOWN LIMITATIONS (v4)
+# Known limitations and pending real-world tests (V5)
 
-## What is and is not proven
+## What has been verified, and how
 
-- **Dimension images: proven offline on real photos.** They are made entirely on your machine. The tests check the exact pixels that will be delivered for your 4-piece set (both photos), a clock and a platter, plus synthetic sets of 2–6 pieces.
+| Area | Evidence |
+|---|---|
+| Dimension images (single and multi-product) | **Real pixels, offline.** All 28 golden cases are byte-identical to V4, and low-memory mode equals normal mode. |
+| Memory of local jobs | **Real measurements** in a fresh Linux process (MEMORY_ANALYSIS.md). **Render itself was not measured.** |
+| White Angle 1, local | **Real pixels** on your 4-piece set, the clock and the platter: all pieces kept, pure white canvas. See `docs/v5_white_angle1_local.jpg`. |
+| Infographic, Lifestyle, Close-up, White angles 2–4 | **Mocked Gemini only.** The tests check what is sent: prompt, references, number of requests and headers. **No real Gemini image was generated or reviewed for V5.** Visual quality, spelling inside images, exact piece count and no-arrows compliance are therefore **not verified**. |
+| Frontend | `App.jsx` syntax was checked with esbuild, and ESLint reports 0 errors. **A full `npm run build` was not run here** (no network to install Vite), so please run it on Windows. |
 
-  One difference from your server: the sandbox has no rembg, so it used the light-background cut-out. On your server rembg runs first. Its cut-out can differ slightly at the edges, and it may or may not split touching pieces the same way.
-- **Infographic and Lifestyle protection: not proven with the real Gemini model.** Everything local is real: the plate, the alignment, the restoration and the checks. Gemini's answer is simulated.
+## Pending real-world tests (please run; each is one paid click unless noted)
 
-  The open question is whether Gemini keeps the plate in place often enough. If it moves or re-draws the products, v4 does **not** hide it: the card shows "Products NOT verified", approval is blocked, and nothing is retried automatically. Please run the acceptance test in TEST_RESULTS.md §4.
+1. **Render memory**, free. Follow steps 1–3 in MEMORY_ANALYSIS.md §6. The Render issue counts as fixed only after this.
+2. **Infographic ×3** for the 4-piece spoon set. Click Generate, then Regenerate twice. Check the following:
+   - three different designs (Lifestyle, Editorial, Studio);
+   - exactly 4 pieces, with the fork still a fork and the flat spoon still flat;
+   - no arrows or lines;
+   - correct spelling and no repeated words.
+3. **Multi-product close-up** for the set (bronze/silver reference style). Check the diagonal arrangement, heads and handles, white background, and no text.
+4. **Lifestyle** for the set. Check the count, the scale, a neutral white balance, and that the pieces rest on a surface rather than floating.
+5. **White angles 1–4**. Angle 1 should be instant and free. Angles 2–4 should show genuinely different views.
 
-## Dimension images
+## Known limitations
 
-- **Professional, not photographic, depth line.** Breadth/depth is drawn as a receding diagonal from the front-left corner, like your clock reference, because one photo has no true depth axis. Length is drawn level below the product. It does not follow a perspective base.
-- **Shadows.** rembg usually excludes soft shadows. The light-background cut-out removes neutral grey shadows, but a dark or coloured shadow may be counted as product and slightly extend a line.
-- **Touching products.** They are split only when you listed more items than were detected, and only if the split gives exactly that count. The cut runs along the contact line. Where one product overlapped another in the photo, the hidden part cannot be recovered and the edge there is flat. Check the numbered preview, or use a photo with the pieces apart.
-- **Many compact pieces** (for example 6 bowls) are rearranged into a 2-row grid when one row leaves no room for the labels. Products are moved only, never resized individually.
-- **Busy backgrounds without rembg.** One Gemini request prepares a white-background version of the product, and the measurements are still drawn locally. That one request may slightly alter the product's look; switch it off with `DEMAISON_DIMENSION_GEMINI_PREP=0`.
-- **Typed values.** Digits are printed as typed, with a decimal comma turned into a point. Values are not reformatted: "08" stays "08".
-- The legacy Gemini dimension renderer (`DEMAISON_DIMENSION_RENDERER=gemini`) keeps all its v3 limitations.
+- **Gemini follows instructions approximately.** Prompts now:
+  - give exact counts and your piece names in left-to-right order;
+  - state that several photos show the same products;
+  - include shape rules (a fork stays a fork);
+  - forbid arrows and fabricated claims.
 
-## Product protection (Infographic, Lifestyle)
-
-- **Arrangement uses the photo's view.** Products can be rotated and moved for each design, but the camera angle of your photo is kept. The "seen from slightly above" style of arrangement text is not applied to protected products.
-- **Uncertain count = no rearranging.** When the count is not confirmed, the whole product group from the photo is kept as one block in its original arrangement. Correct protection with no guessing, but less variety.
-- **Detail crops are chosen automatically**: the most textured areas of the real products, on different pieces first. They are genuine, but they may not be the feature a person would choose, and they include the photo's background around the product.
-- **Re-drawn pieces.** When Gemini re-draws a piece, the original is pasted back. If Gemini's version was larger, traces can remain around it, and the card warns you to check the edges.
-- **The extra-product check is a heuristic.** It finds copies with similar shape, size (0.6–1.4×), orientation and colours. A re-drawn look-alike at a very different angle can be missed.
-- **Lifestyle with contents** (flowers, water, food) is not protected by the plate, because restoring the empty original would erase the contents. The v3 identity check still runs.
-- **Colour harmonisation is limited to ±8%.** In a strongly coloured scene the original products can look slightly "studio-lit".
-- **Close-up** is unchanged and not protected, as requested.
-
-## Product count
-
-- Counting is reliable on a plain light background with separated products, or when your multi-item list confirms the number. Photos with stacked products or a lifestyle background stay uncertain.
-
-## Infographic designs
-
-- The v3 limitations apply unchanged:
-  - the compositions are instructions that Gemini follows approximately;
-  - after 9 regenerations the cycle repeats;
-  - spelling is not checked locally.
-
-## Not run here (no network)
-
-- `npm run build` and `npm run lint`. I used an esbuild bundle and eslint on `App.jsx`; both passed. eslint reports 2 pre-existing `no-undef` findings (`setInterval`/`clearInterval`) in `DeMaisonReport.jsx`, which v4 did not touch. They come from the minimal lint configuration used here, which does not list browser timer globals.
-- rembg, a real Windows Pillow with Application Control, and real Gemini runs.
+  Gemini can still occasionally add, merge or re-shape a piece, or misspell a word. **That is why every infographic is marked "Manual review recommended".** V5 does not paste cut-outs back, as you asked.
+- **No automatic retry.** A poor result needs a deliberate Regenerate click, which is one paid request.
+- **Multi-product dimension on Render needs a plain light background.** The heavy segmentation model is not used on Render, and a busy background gets "Please use a product photo on a plain light background." On Windows with rembg (`DEMAISON_LOW_MEMORY=0`) the V4 behaviour is unchanged.
+- **The independent second detector** for dimension images is skipped on Render to save about 210 MB. The exact pixel audit (lines, labels, stray pixels, product coverage) still runs on every image.
+- **White Angle 1, local**:
+  - It uses the photo's own camera angle. If your main photo is not a front view, upload a photo named for the angle you want (see GENERATION_BREAKDOWN.md).
+  - It keeps the photo's own soft lighting.
+  - Neutral grey shadows are removed; dark or coloured shadows may stay.
+  - It falls back to one Gemini request when the product touches the photo edge or the background is busy.
+- **White Angles 2–4** are new camera positions created by Gemini, so they are marked for manual review.
+- **Category detection for the multi close-up** uses words in your note or item names: utensils, candle holders, bowls and vases. Other sets get a generic "signature details" focus.
+- **Server memory baseline unknown.** The FastAPI, google-genai and pymongo footprint on Render could not be measured here. The worst job is estimated at about 370–440 MB in total, which may exceed the 400 MB headroom target. See MEMORY_ANALYSIS.md §7 for options.
+- **Very large JPEGs** (more than twice the working size) are decoded at a reduced scale. On Render this also applies to dimension inputs, so a 24 MP photo can differ by a fraction of a pixel at the edges compared with Windows. The values and styling are the same.
+- `requirements-render.txt` was not install-tested here.
+- The V4 dimension limitations still apply (see the V4 notes in CHANGELOG.md):
+  - the depth line is drawn as a diagonal;
+  - hidden overlaps between touching pieces cannot be recovered.

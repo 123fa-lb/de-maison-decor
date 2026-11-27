@@ -130,7 +130,8 @@ def analyse(image_bytes, note="", segmenter=None, stated_count=0):
         with Image.open(BytesIO(image_bytes)) as src:
             if src.width * src.height > 50_000_000:
                 return CountResult(reason="image too large to analyse", seller_count=stated)
-            image = ImageOps.exif_transpose(src).convert("RGB")
+            from backend.services.memory_guard import draft
+            image = ImageOps.exif_transpose(draft(src, 1200, always=True)).convert("RGB")
         image.thumbnail((1200, 1200))
         if not _light_background(image):
             return CountResult(reason="the reference photo is not on a plain light background", seller_count=stated)

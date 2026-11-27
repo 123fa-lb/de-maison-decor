@@ -14,6 +14,11 @@ CANVAS = 2000
 def _get_session():
     global _session
 
+    # DEMAISON_MEMORY_V5: never load (or download) the 179 MB isnet-general-use ONNX model in low-memory mode.
+    from backend.services import memory_guard
+    if memory_guard.low_memory_mode():
+        raise RuntimeError("heavy segmentation model disabled in low-memory mode")
+
     if _session is None:
         import colorama.win32
         colorama.win32.winapi_test = lambda: False
@@ -104,11 +109,17 @@ def _straighten(cutout):
     )
 
 
-def process_white(image):
-    import colorama.win32
-    colorama.win32.winapi_test = lambda: False
+def _light_cutout_png(source):
+    """DEMAISON_MEMORY_V5: low-memory cut-out (plain light backgrounds only) - no model, no download."""
+    from backend.services.multi_item_dimensions import light_cutout, LowMemoryCutoutUnavailable
+    try:
+        return light_cutout(source)
+    except LowMemoryCutoutUnavailable:
+        raise ValueError("Please use a product photo on a plain light background.")
 
-    from rembg import remove
+
+def process_white(image):
+    from backend.services import memory_guard
 
     with _lock:
         source = ImageOps.exif_transpose(image).convert("RGB")
@@ -119,19 +130,29 @@ def process_white(image):
             Image.Resampling.LANCZOS
         )
 
-        buffer = BytesIO()
-        source.save(buffer, format="PNG")
+        if memory_guard.low_memory_mode():
+            cutout = _light_cutout_png(source)
+        else:
+            import colorama.win32
+            colorama.win32.winapi_test = lambda: False
 
-        result = remove(
-            buffer.getvalue(),
-            session=_get_session(),
-            alpha_matting=True,
-            alpha_matting_foreground_threshold=220,
-            alpha_matting_background_threshold=15,
-            alpha_matting_erode_size=5
-        )
+            from rembg import remove
 
-    cutout = Image.open(BytesIO(result)).convert("RGBA")
+            buffer = BytesIO()
+            source.save(buffer, format="PNG")
+
+            result = remove(
+                buffer.getvalue(),
+                session=_get_session(),
+                alpha_matting=True,
+                alpha_matting_foreground_threshold=220,
+                alpha_matting_background_threshold=15,
+                alpha_matting_erode_size=5
+            )
+            cutout = Image.open(BytesIO(result)).convert("RGBA")
+            del result, buffer
+
+    cutout = cutout.convert("RGBA")
 
     alpha = cutout.getchannel("A")
 

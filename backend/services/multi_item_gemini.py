@@ -190,7 +190,7 @@ def scale_consistency(by_piece, geometry):
     return [note + " - check the mapping"], None
 
 
-def preflight(data, items, mid, canvas_size=None):
+def preflight(data, items, mid, canvas_size=None, local_only=False):
     """
     FREE validation before any paid call. -> Layout. Raises mid.MultiItemError (HTTP 422) when the
     mapping between the entered items and the pieces in the photo is not trustworthy.
@@ -203,7 +203,8 @@ def preflight(data, items, mid, canvas_size=None):
         with Image.open(BytesIO(data)) as src:
             if src.width * src.height > 50_000_000:
                 raise mid.MultiItemError("invalid_image", "Reference image dimensions are too large.")
-            image = ImageOps.exif_transpose(src).convert("RGB")
+            from backend.services.memory_guard import draft
+            image = ImageOps.exif_transpose(draft(src, 2000)).convert("RGB")   # draft: low-memory mode only
     except mid.MultiItemError:
         raise
     except (OSError, ValueError, Image.DecompressionBombError):
@@ -265,6 +266,11 @@ def preflight(data, items, mid, canvas_size=None):
         layout.advisories.extend(notes)
     # DEMAISON_MULTI_DIM_CANVAS_V1: products cut out (same segmentation) onto a clean white square canvas with
     # margins for the lines and labels. Falls back to the raw photo if anything goes wrong.
+    if local_only:
+        # DEMAISON_MEMORY_V5: the local renderer rebuilds the canvas at output size from `source`; the
+        # 1536 px canvas and plan below were only needed by the Gemini renderer (saves ~100 MB peak).
+        layout.source = (image, rgba, ordered)
+        return layout
     if os.getenv("DEMAISON_MULTI_DIM_CANVAS", "1").strip() != "0":
         try:
             from backend.services.multi_item_canvas import build_canvas

@@ -409,13 +409,13 @@ def qa_warning_header(report):
     return re.sub(r"[^\x20-\x7e]", "?", text)[:250]
 
 
-def build_lifestyle_prompt(note="", plan=None, dims=None, count_block=""):
+def build_lifestyle_prompt(note="", plan=None, dims=None, count_block="", identity=""):
     dims = dims or {}
     plan = plan or {}
     size = resolve_size(plan, dims) if (plan or any(dims.get(k) for k in ("width", "height", "depth"))) else \
         {"cm": {}, "source": "unknown", "largest": None}
     placement = plan.get("placement", "other")
-    parts = ["""You are a commercial interior and product photographer. The attached photographs show ONE real product (a single SKU). They are the only source of truth for what it looks like.
+    parts = ["""You are a commercial interior and product photographer. The attached photographs show ONE real SKU - a single product or a set of pieces. They are the only source of truth for what it looks like.
 
 TASK
 Produce ONE premium, photorealistic, square 1:1 LIFESTYLE photograph of this exact product in a natural, tasteful real-world setting, as an editorial home or lifestyle magazine would shoot it. The product is the clear hero of the picture, shown prominently, and must also obey real-world physical scale. The first attached photograph is the primary identity reference; any others show the same product from other angles."""]
@@ -471,7 +471,13 @@ One consistent perspective and horizon for the whole scene; the product sits on 
     setting = "; ".join(plan.get("settings", [])[:1])
     parts.append("\nSETTING\nChoose a setting that suits this product's real function" +
                  (f" (for example: {setting})" if setting else "") +
-                 ". Calm, premium, uncluttered, warm natural light, realistic depth of field. No plain white studio background, no collage, no grid, no borders, no text, no labels, no watermarks.")
+                 ". Calm, premium, uncluttered, soft natural daylight, realistic depth of field. No plain white studio background, no collage, no grid, no borders, no text, no labels, no watermarks.")
+    # DEMAISON_LIFESTYLE_V5: photographic realism and colour (real V4 outputs were too golden / cinematic).
+    parts.append("\nPHOTOGRAPHIC REALISM\nIt must look like a professional photographer captured the real product in a "
+                 "real room: neutral, true-to-life white balance and the product's exact original colours; no heavy yellow, "
+                 "orange or teal colour grading, no oversaturated or cinematic background, no glowing haze. Reflections on "
+                 "metal, glass or glaze are soft and physically plausible (the surroundings, not artificial streaks). The "
+                 "background stays secondary and slightly soft; the product is sharp.")
 
     comp = plan.get("components") or []
     parts.append("\nPRODUCT FIDELITY (overrides style)\nKeep the product's exact design, colours, material, finish, proportions, silhouette, number of parts and details" +
@@ -479,14 +485,18 @@ One consistent perspective and horizon for the whole scene; the product sits on 
                  ". Do not add, remove, resize or redesign any part, pattern, logo or mechanism. Do not invent accessories that are part of the product. Props are separate objects and must not be mistaken for product parts. Copy the outline, the depth profile (do not deepen a shallow piece or flatten a deep one), rim thickness, attached components and the number and position of every ornament from the reference photographs; do not simplify, smooth, regularise or restyle the design.")
     # DEMAISON_LIFESTYLE_CONTENTS_V1: product-specific contents, filtered for safety; empty when uncertain.
     parts.append(contents_block(plan))
+    # DEMAISON_IDENTITY_V5: reference photos, exact count, the seller's piece names and shape rules.
+    if identity:
+        parts.append("\n" + identity)
     # DEMAISON_PRODUCT_COUNT_V1: exact number of products of a set (local detection), when confident.
-    if count_block:
+    elif count_block:
         parts.append("\n" + count_block)
     # DEMAISON_LIFESTYLE_INTEGRITY_V1: count, grounding and placement safeguards (prompt only, no extra request).
     parts.append("\nPRODUCT COUNT AND PLACEMENT\nShow the product exactly once - if it is a set, exactly the pieces shown in the "
                  "reference photographs, no more and no fewer. No second copy, no look-alike, no mirrored duplicate. The product "
                  "rests on (or is mounted to) a real surface with a believable contact shadow; it never floats, hovers, sinks into "
-                 "a surface or balances implausibly, and it is placed where such a product is really used.")
+                 "a surface or balances implausibly, and it is placed where such a product is really used. Props and contents never cover "
+                 "or hide the product's distinctive parts (heads, tines, edges, cutwork, handles).")
     parts.append("\nOUTPUT\nOne finished full-bleed photograph, square 1:1, product fully visible and clearly the hero.")
     cleaned = " ".join(str(note or "").split())[:600]
     if cleaned:
@@ -653,6 +663,8 @@ def verify_lifestyle_result(client, types, model, ref_parts, generated_image, si
         if not lifestyle_retry_enabled():
             # No correction text -> run_quality_gate() reports the problems but spends no second paid image.
             verdict["correction"] = ""
+        else:
+            verdict["retry_opt_in"] = True        # the seller explicitly enabled DEMAISON_LIFESTYLE_RETRY=1
         return verdict
     except Exception as exc:
         print(f"[MAISON STUDIO] lifestyle result check unavailable ({exc})", flush=True)

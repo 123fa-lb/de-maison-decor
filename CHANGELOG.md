@@ -1,5 +1,81 @@
 # CHANGELOG — De Maison Decor
 
+## V5: final production quality and memory optimisation (2026-11-28)
+
+Base: your V4.3 project. It was compared file by file with the V4 implementation; the backup folders inside the ZIP were ignored.
+
+- Nothing was pushed or deployed.
+- No credentials were changed.
+- **No real Gemini request was made.**
+- Authentication, database, credits/usage accounting, history and SKU management are unchanged.
+
+### Taken over from V4.3
+- QA retry off by default.
+- Light cut-out on Render.
+- Frontend request timeouts.
+- `infographic_text` field.
+- `.gitignore`, merged without the `test_*.py` rule, which would hide the test suite.
+- The local "premium composite" infographic renderer was **not** taken over, as instructed: infographics are Gemini only.
+
+### Render 512 MB (details in MEMORY_ANALYSIS.md)
+- Root cause: the rembg `isnet-general-use` model (a 179 MB ONNX file plus its runtime), loaded by:
+  - multi-product dimensions;
+  - the product count for Infographic and Lifestyle;
+  - the White endpoints.
+- Second cause: the dimension renderer's own peak, measured at 810 MB for a 4-piece set in V4.3.
+- V5 never loads the model on Render (low-memory mode is automatic).
+- The dimension pipeline was rewritten for memory with **byte-identical output** (28/28 golden images).
+- One heavy job at a time, buffers released after each job, large JPEGs decoded at reduced scale, memory log lines, and `GET /api/maison/memory`.
+- Measured (in-process, imports included): multi-product dimension **298 MB** (V4.3: 810), single **165 MB** (356), product count **177 MB** (196).
+- **Not confirmed on Render.** Please verify as described in §6 of that file.
+
+### Dimension renderer
+- Styling, mapping, exact values, validation and pixels are unchanged (golden-verified).
+
+### Infographic: exactly three Gemini designs, one image per click
+- Type 1 Luxury Lifestyle → Type 2 Premium Editorial (ivory/cream) → Type 3 Luxury Studio (charcoal) → Type 1 …
+- No arrows or connector lines.
+- All reference photos are sent, with the rule that several photos show the same products.
+- Your piece names are used in left-to-right order, with shape rules (a fork stays a fork; a flat spoon stays flat).
+- Typography rules, plus no fabricated claims, ratings or dimensions. Your feature wording is used when given.
+- The product plate and pixel restoration were removed: there is no blind cut-out pasting.
+
+### Lifestyle (Gemini only)
+- Identity block with names, quantity and shape rules.
+- Photographic realism: neutral white balance, no yellow/orange grading, nothing floating, contents that never hide details.
+- No plate or restoration. One image per click.
+
+### Multi-product close-up (new)
+- A combined diagonal close-up of the original pieces: heads and handles, intentional edge cropping, a white or neutral background, real reflections and no graphics.
+- Category-aware focus: utensils, candle holders, bowls, vases, or a generic default.
+- The single-product close-up is unchanged.
+
+### White background: 4 angles, hybrid
+- Angle 1 front/hero, Angle 2 three-quarter, Angle 3 side, Angle 4 top/overhead (or an elevated alternate).
+- Angle 1, or any angle you uploaded by name, is made **locally from the original photo**: free, original pixels.
+- New viewpoints use one Gemini request each, never fake rotation or warping. See GENERATION_BREAKDOWN.md.
+
+### Professional client messages
+- States `ready` / `review` / `failed` through `X-DeMaison-Review` and `X-DeMaison-Client-Message`.
+- No technical words reach the client; the details go to the server log.
+- "Quality check unsuccessful" appears only when a check actually failed. A check that was not performed gives "manual review".
+
+### Cost
+- No automatic paid retries.
+- One image request per click.
+- Free local work where possible: dimension images, product count, white Angle 1.
+
+### Tests
+- New `backend/tests/test_v5_production.py`, 28 tests.
+- Legacy tests updated where V5 changes a requirement:
+  - 9 → 3 designs;
+  - theme keys;
+  - the professional error text;
+  - retry off by default;
+  - the QA-warnings header no longer exposed.
+
+  Each change is commented in the test.
+
 ## v4: final production accuracy (2026-11-24)
 
 Base: v3, tested by you with real paid Gemini runs. Your eight attachments are in `backend/tests/fixtures/` and are used by the new tests.

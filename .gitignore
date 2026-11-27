@@ -1,4 +1,3 @@
-
 # Private credentials
 .env
 .env.*
@@ -12,6 +11,8 @@
 venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+.mypy_cache/
 
 # Frontend
 node_modules/
@@ -25,57 +26,28 @@ generated_images/
 history/
 storage/
 uploads/
+backend/data/generated_history/
 
-# Local backups
+# Local backups and old installer folders
 *.bak
-*.before_*
-*.zip
-
-# Old installer folders and versions
-V[0-9]*/
-*Update/
-DarkLoginUpdate/
-LoginUpdate/
-SplitLoginUpdate/
-UIUpdate/
-
-# Backups and testing
-backup_*/
-closeup_selftest_out/
-*.layout_backup
-*.sessionfix.bak
-
-# Development installer scripts
-Install_*.py
-DeMaison_*Installer.py
-Setup_De_Maison_Direct.ps1
-
-# Local account setup and tests
-setup_client.py
-test_*.py
-
-# Python cache
-.pytest_cache/
-.mypy_cache/
-
-
-# Local backups
-*.backup*
 *.bak*
+*.backup*
+*.before_*
 *.before-*
 *.current-save
 *_BACKUP.py
-before-flux-restore/
-
-# Local environment
-.env
-.env.*
-!.env.example
-.venv/
-node_modules/
-__pycache__/
-.pytest_cache/
-dist/
+*.layout_backup
+*.sessionfix.bak
 *.zip
+backup_*/
+before-flux-restore/
+V[0-9]*/
+*Update/
+closeup_selftest_out/
 
-backend/data/generated_history/
+# Development installer scripts / local account setup
+Install_*.py
+DeMaison_*Installer.py
+Setup_De_Maison_Direct.ps1
+setup_client.py
+# NOTE: V4.3 also ignored "test_*.py" - removed in V5, it would hide the regression tests in backend/tests/.

@@ -146,12 +146,18 @@ class AnnotationLayer:
         return a
 
     def compose(self, base):
-        """base: PIL RGB of self.size. Product pixels are untouched wherever the layer has no ink."""
-        arr = np.asarray(base.convert("RGB"), np.float32)
-        a = self.alpha().astype(np.float32)[..., None] / 255.0
-        out = arr * (1.0 - a) + np.array(INK, np.float32) * a
-        out = np.where(a > 0, out, arr)
-        return Image.fromarray(np.clip(np.round(out), 0, 255).astype(np.uint8))
+        """base: PIL RGB of self.size. Product pixels are untouched wherever the layer has no ink.
+        DEMAISON_MEMORY_V5: the same float32 formula is evaluated only on the pixels that carry ink (identical
+        output, ~45 MB instead of ~250 MB at 2000 px)."""
+        out = np.array(base.convert("RGB"), np.uint8)
+        alpha = self.alpha()
+        ys, xs = np.nonzero(alpha)
+        if len(ys):
+            px = out[ys, xs].astype(np.float32)
+            a = alpha[ys, xs].astype(np.float32)[:, None] / 255.0
+            mixed = px * (1.0 - a) + np.array(INK, np.float32) * a
+            out[ys, xs] = np.clip(np.round(mixed), 0, 255).astype(np.uint8)
+        return Image.fromarray(out)
 
 
 # --------------------------------------------------------------------------------------
@@ -213,14 +219,16 @@ def _place_cutout(rgba, size, region, max_side):
     keep_r = np.asarray(Image.fromarray(keep.astype(np.uint8) * 255).resize((nw, nh), Image.Resampling.BILINEAR)) > 0
     a = a * keep_r                                   # drop specks that are not part of the product
     rgb = np.asarray(crop.convert("RGB"), np.float32)
-    canvas = np.full((size, size, 3), 255.0, np.float32)
-    canvas[oy:oy + nh, ox:ox + nw] = rgb * a[..., None] + 255.0 * (1.0 - a[..., None])
+    canvas = np.full((size, size, 3), 255, np.uint8)            # DEMAISON_MEMORY_V5: region-only float maths
+    region = rgb * a[..., None] + 255.0 * (1.0 - a[..., None])
+    canvas[oy:oy + nh, ox:ox + nw] = np.clip(np.round(region), 0, 255).astype(np.uint8)
+    del region, rgb
     full_a = np.zeros((size, size), np.float32)
     full_a[oy:oy + nh, ox:ox + nw] = a
     m = full_a >= 0.5
     ys, xs = np.nonzero(m)
     box = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
-    return Image.fromarray(np.clip(np.round(canvas), 0, 255).astype(np.uint8)), full_a, m, box
+    return Image.fromarray(canvas), full_a, m, box
 
 
 def layout_single(rgba, spec, size=SINGLE_SIZE):
@@ -353,6 +361,17 @@ class Audit:
         return self.status == "passed"
 
 
+def _masks_overlap(a, c, thr=40):
+    """True when two elements share an ink pixel (> thr). Compares only the intersection of their boxes."""
+    x0, y0 = max(a.box[0], c.box[0]), max(a.box[1], c.box[1])
+    x1, y1 = min(a.box[2], c.box[2]), min(a.box[3], c.box[3])
+    if x1 <= x0 or y1 <= y0:
+        return False
+    am = a.mask[y0 - a.box[1]:y1 - a.box[1], x0 - a.box[0]:x1 - a.box[0]] > thr
+    cm = c.mask[y0 - c.box[1]:y1 - c.box[1], x0 - c.box[0]:x1 - c.box[0]] > thr
+    return bool((am & cm).any())
+
+
 def _dist_to_segment(pt, a, b):
     p, a, b = (np.asarray(v, float) for v in (pt, a, b))
     d = b - a
@@ -377,8 +396,8 @@ def audit(base, final, layer, expected, product_masks, length_axes=None, edge=0.
     import cv2
     rep = Audit()
     W, H = final.size
-    b = np.asarray(base.convert("RGB"), np.int16)
-    f = np.asarray(final.convert("RGB"), np.int16)
+    b = np.asarray(base.convert("RGB"))                 # DEMAISON_MEMORY_V5: uint8 (same comparisons, 1/2 memory)
+    f = np.asarray(final.convert("RGB"))
     union = np.zeros((H, W), bool)
     for m in product_masks.values():
         union |= m
@@ -399,7 +418,7 @@ def audit(base, final, layer, expected, product_masks, length_axes=None, edge=0.
 
     # 2. product pixels untouched and no ink on any product
     if not np.array_equal(f[union], b[union]):
-        changed = int((np.abs(f[union] - b[union]).max(axis=1) > 0).sum())
+        changed = int((f[union] != b[union]).any(axis=1).sum())
         rep.issues.append(f"{changed} product pixels were changed")
     k = max(3, int(round(0.002 * max(W, H))) | 1)
     near = cv2.dilate(union.astype(np.uint8), np.ones((k, k), np.uint8)) > 0
@@ -408,7 +427,7 @@ def audit(base, final, layer, expected, product_masks, length_axes=None, edge=0.
         rep.issues.append("a measurement line or label touches a product")
 
     # 3. nothing but the planned elements changed (no extra lines, labels, objects or debug marks)
-    changed = (np.abs(f - b).max(axis=2) > 6) & (ink == 0)
+    changed = (cv2.absdiff(f, b).max(axis=2) > 6) & (ink == 0)
     stray = int(changed.sum())
     rep.metrics["stray_pixels"] = stray
     if stray > 0:
@@ -430,18 +449,17 @@ def audit(base, final, layer, expected, product_masks, length_axes=None, edge=0.
         across = np.stack([xs, ys], 1) @ n
         if float(np.ptp(across)) < min_label_h * max(W, H):
             rep.issues.append(f'label "{el.text}" is too small to read')
-    full = [(el, el.full_mask((W, H)) > 40) for el in layer.elements]
-    for i in range(len(full)):
-        for j in range(i + 1, len(full)):
-            a, am = full[i]
-            c, cm = full[j]
+    els = layer.elements
+    for i in range(len(els)):
+        for j in range(i + 1, len(els)):
+            a, c = els[i], els[j]
             if a.kind == "line" and c.kind == "line":
                 continue                                     # lines never cross by construction (checked below)
-            if (am & cm).any():
+            if _masks_overlap(a, c):
                 rep.issues.append(f'"{a.text}" ({a.kind}) overlaps "{c.text}" ({c.kind})')
     for i in range(len(lines)):
         for j in range(i + 1, len(lines)):
-            if (full[layer.elements.index(lines[i])][1] & full[layer.elements.index(lines[j])][1]).any():
+            if _masks_overlap(lines[i], lines[j]):
                 rep.issues.append(f'the lines "{lines[i].text}" and "{lines[j].text}" cross')
 
     # 5. association: label -> nearest line is its own; line -> nearest product is its own

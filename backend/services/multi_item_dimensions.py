@@ -196,8 +196,24 @@ def parse_items_json(raw):
 # 2. Segmentation and piece detection
 # --------------------------------------------------------------------------------------
 
+class LowMemoryCutoutUnavailable(ValueError):
+    """Low-memory mode: the photo needs the heavy segmentation model, which is not loaded on this server."""
+
+
+def light_cutout(image):
+    """DEMAISON_MEMORY_V5: lightweight cut-out for photos on a plain light background (no model, no download)."""
+    from backend.services.dimension_local import light_background, threshold_cutout
+    if not light_background(image):
+        raise LowMemoryCutoutUnavailable("photo background is not plain and light")
+    return threshold_cutout(image)
+
+
 def default_segmenter(image):
-    """RGB PIL image -> RGBA cut-out, using the same local rembg model as the white-background flow."""
+    """RGB PIL image -> RGBA cut-out, using the same local rembg model as the white-background flow.
+    DEMAISON_MEMORY_V5: in low-memory mode (Render) the rembg / ONNX model is never imported or downloaded."""
+    from backend.services import memory_guard
+    if memory_guard.low_memory_mode():
+        return light_cutout(image)
     try:
         import colorama.win32
         colorama.win32.winapi_test = lambda: False
@@ -981,7 +997,8 @@ def run(image_bytes, items_json, segmenter=None):
         with Image.open(BytesIO(image_bytes)) as src:
             if src.width * src.height > 50_000_000:
                 raise MultiItemError("invalid_image", "Reference image dimensions are too large.")
-            image = ImageOps.exif_transpose(src).convert("RGB")
+            from backend.services.memory_guard import draft
+            image = ImageOps.exif_transpose(draft(src, 2000)).convert("RGB")   # draft: low-memory mode only
     except MultiItemError:
         raise
     except Exception:

@@ -47,7 +47,8 @@ def gate_enabled():
 
 
 def retry_enabled():
-    return os.getenv("DEMAISON_QA_RETRY", "1").strip() != "0"
+    # DEMAISON_COST_V5: automatic corrective (paid) retries are OFF by default; DEMAISON_QA_RETRY=1 opts in.
+    return os.getenv("DEMAISON_QA_RETRY", "0").strip() == "1"
 
 
 def run_quality_gate(label, client, types, model, config, parts, result_bytes, response, verify):
@@ -61,7 +62,7 @@ def run_quality_gate(label, client, types, model, config, parts, result_bytes, r
         first = verify(_to_image(result_bytes))
         report["first"] = {k: first.get(k) for k in ("passed", "issues", "advisory", "ratio", "checked")}
         print(f"[MAISON STUDIO] {label} QA: {report['first']}", flush=True)
-        if first.get("passed") or not first.get("correction") or not retry_enabled():
+        if first.get("passed") or not first.get("correction") or not (retry_enabled() or first.get("retry_opt_in")):
             report["final"] = "accepted" if first.get("passed") else "kept_failed_no_retry"
             return result_bytes, response, report, extra
 

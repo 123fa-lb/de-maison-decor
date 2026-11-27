@@ -18,6 +18,7 @@ Multi-product set
 Disable with DEMAISON_DIMENSION_RENDERER=gemini (the V3 behaviour: Gemini draws the measurements).
 """
 
+import gc
 import os
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -28,6 +29,11 @@ from PIL import Image, ImageOps
 from backend.services import dimension_render as dr
 
 OUTPUT_SIZE = 2000
+
+
+def _release():
+    from backend.services import memory_guard
+    memory_guard.release()
 
 
 def renderer_mode():
@@ -80,7 +86,8 @@ def open_image(data, limit=2400):
     with Image.open(BytesIO(data)) as src:
         if src.width * src.height > 50_000_000:
             raise ValueError("Reference image dimensions too large")
-        image = ImageOps.exif_transpose(src).convert("RGB")
+        from backend.services.memory_guard import draft
+        image = ImageOps.exif_transpose(draft(src, limit)).convert("RGB")   # draft: low-memory mode only
     image.thumbnail((limit, limit), Image.Resampling.LANCZOS)
     return image
 
@@ -100,11 +107,15 @@ def light_background(image, min_median=228, max_dark=0.06):
 def threshold_cutout(image):
     """Cut-out for products photographed on a plain light background (no model needed)."""
     import cv2
-    arr = np.asarray(image.convert("RGB"), np.int16)
-    border = np.concatenate([arr[:6].reshape(-1, 3), arr[-6:].reshape(-1, 3),
-                             arr[:, :6].reshape(-1, 3), arr[:, -6:].reshape(-1, 3)])
-    bg = np.median(border, axis=0)
-    dist = np.abs(arr - bg).max(axis=2).astype(np.float32)
+    # DEMAISON_MEMORY_V5: uint8 image + float32 per-channel distance (identical values: the median of integers is
+    # an integer or a half, exact in float32) instead of full-size int16 / float64 work arrays.
+    rgb = np.asarray(image.convert("RGB"))
+    border = np.concatenate([rgb[:6].reshape(-1, 3), rgb[-6:].reshape(-1, 3),
+                             rgb[:, :6].reshape(-1, 3), rgb[:, -6:].reshape(-1, 3)]).astype(np.int16)
+    bg = np.median(border, axis=0).astype(np.float32)
+    dist = np.zeros(rgb.shape[:2], np.float32)
+    for c in range(3):
+        np.maximum(dist, np.abs(rgb[..., c].astype(np.float32) - bg[c]), out=dist)
     alpha = np.clip((dist - 10.0) / 16.0, 0.0, 1.0)
     # Product core: clearly different from the background, closed, with enclosed holes filled (a white clock dial
     # inside a chrome ring is product, not background).
@@ -119,16 +130,17 @@ def threshold_cutout(image):
             cv2.floodFill(flood, ff, seed, 2)
     core = flood != 2                                   # everything not reachable from the border
     # Soft cast shadows (neutral, light) OUTSIDE the product core are background, not product.
-    lum = arr.mean(axis=2)
-    sat = arr.max(axis=2) - arr.min(axis=2)
-    shadow = (sat < 14) & (lum > 150) & ~core
+    light = rgb.sum(axis=2, dtype=np.int16) > 450          # mean > 150, exactly
+    sat = rgb.max(axis=2) - rgb.min(axis=2)
+    shadow = (sat < 14) & light & ~core
+    del light, sat
     alpha = np.where(shadow, 0.0, alpha)
     alpha = np.where(core, 1.0, alpha)
     hard = (alpha >= 0.5).astype(np.uint8)
     k = max(3, int(round(0.003 * max(hard.shape))) | 1)
     hard = cv2.morphologyEx(hard, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
     alpha = np.maximum(alpha, hard.astype(np.float32))
-    out = np.dstack([arr.astype(np.uint8), (alpha * 255).astype(np.uint8)])
+    out = np.dstack([rgb, (alpha * 255).astype(np.uint8)])
     return Image.fromarray(out, "RGBA")
 
 
@@ -244,7 +256,9 @@ def plan_multi(layout, items, size=OUTPUT_SIZE):
         plan = guides.plan_annotations(canvas, items)
         if best is None or len(plan.conflicts) < len(best[1].conflicts):
             best = (canvas, plan)
-        if not plan.conflicts:
+        canvas = plan = None                     # DEMAISON_MEMORY_V5: a losing variant is freed immediately
+        _release()
+        if not best[1].conflicts:
             break
     # Many compact pieces (bowls, holders ...) in one long row leave too little room: try a 2-row grid (free).
     if best is not None and best[1].conflicts and source is not None and len(source[2]) >= 4:
@@ -279,18 +293,27 @@ def render_multi(canvas, plan, items):
     if plan.conflicts:
         rep.issues.extend(c for c in plan.conflicts if c not in rep.issues)
         rep.status = "failed"
+    content = _jpeg(final)
+    _release()
     # Independent cross-check: the pixel-based line detector that judged Gemini outputs in V2/V3.
+    # DEMAISON_MEMORY_V5: skipped in low-memory mode (the exact pixel audit above has already run); the large
+    # work arrays of this step (~200 MB at 2000 px) do not fit a 512 MB server next to the rest of the app.
+    from backend.services import memory_guard
+    if not memory_guard.independent_check_enabled():
+        rep.metrics["independent_detector"] = "skipped (low-memory mode)"
+        return Result(content, rep, "original-cutouts", notes, final, canvas.image, layer)
     try:
-        indep = mcanvas.validate_output(canvas, _jpeg(final), items)
+        indep = mcanvas.validate_output(canvas, content, items)
         rep.metrics["independent_detector"] = indep.status
         if indep.status == "failed":
             rep.issues.extend("independent check: " + i for i in indep.issues[:3])
             rep.status = "failed"
     except Exception as exc:
         rep.metrics["independent_detector"] = f"unavailable ({type(exc).__name__})"
-    return Result(_jpeg(final), rep, "original-cutouts", notes, final, canvas.image, layer)
+    return Result(content, rep, "original-cutouts", notes, final, canvas.image, layer)
 
 
 def multi_dimension(layout, items, size=OUTPUT_SIZE):
     canvas, plan = plan_multi(layout, items, size)
+    _release()
     return render_multi(canvas, plan, items)
