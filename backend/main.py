@@ -271,7 +271,7 @@ def maison_dimension_overlay(image, width, height, depth, unit):
     return image
 
 @app.post("/api/maison/generate")
-def maison_generate(
+async def maison_generate(
     file: UploadFile = File(...),
     category: str = Form(...),
     sku: str = Form("Product"),
@@ -282,10 +282,24 @@ def maison_generate(
     unit: str = Form("cm"),
     variation: int = Form(1)
 ):
-    from google.genai import types
-
     if category not in MAISON_CATEGORIES:
         raise HTTPException(400, "Unsupported image category")
+    if category == "white":
+        from backend.services.studio_generator import _white_local_response
+        return await _white_local_response(file, sku, variation, "primary" if variation == 1 else "", 0, False)
+    if category == "dimension":
+        from backend.services.studio_generator import _local_dimension_response, single_dim
+        try:
+            spec = single_dim.single_dimension_spec(width, height, depth, unit)
+        except single_dim.DimensionInputError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return await _local_dimension_response([file], None, spec, width, height, depth, unit, "", sku, variation, False)
+
+    return await run_in_threadpool(_legacy_gemini_generate, file, category, sku, note, width, height, depth, unit, variation)
+
+
+def _legacy_gemini_generate(file, category, sku, note, width, height, depth, unit, variation):
+    from google.genai import types
 
     key = gemini_client.configured_key()
     model = gemini_client.image_model()

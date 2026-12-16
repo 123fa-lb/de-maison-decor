@@ -1017,44 +1017,12 @@ def _dimension_spec_with_diameter(spec, diameter, unit):
     return dimension_local.single_spec_with_diameter(spec, f"{text} {single_dim.normalise_unit(unit)}")
 
 
-def _gemini_white_preparation(data, sku):
-    """ONE Gemini request: the same product on plain white, no text. Only used when no local cut-out works."""
-    from google.genai import types
-    key = gemini_client.configured_key()
-    if not key:
-        raise HTTPException(422, cm.PLAIN_BACKGROUND)
-    model = gemini_client.image_model()
-    meter = _UsageMeter(gemini_client.connect(key))
-    image = dimension_local.open_image(data, 1600)
-    buf = BytesIO()
-    image.save(buf, "JPEG", quality=92)
-    prompt = ("Return this exact product photograph with the background replaced by pure white (#FFFFFF). Keep the "
-              "product completely unchanged: same position, size, angle, shape, colours, materials and details. "
-              "Remove every other object. Add NO text, numbers, lines, arrows, shadows-as-objects, props or borders.")
-    try:
-        response = meter.models.generate_content(
-            model=model,
-            contents=[types.Content(role="user", parts=[types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
-                                                        types.Part.from_text(text=prompt)])],
-            config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]))
-    finally:
-        meter.close()
-    for cand in response.candidates or []:
-        for part in (cand.content.parts if cand.content else []) or []:
-            inline = getattr(part, "inline_data", None)
-            if inline and inline.data:
-                return inline.data, model, meter
-    raise ValueError("Gemini returned no image for the white-background preparation")
-
-
 async def _local_dimension_response(files, multi_items, single_spec, width, height, depth, unit, diameter, sku,
                                     variation, regeneration):
     label = "local-dimension-renderer"
     data = await files[0].read(20 * 1024 * 1024 + 1)
     if not data or len(data) > 20 * 1024 * 1024:
         raise HTTPException(422, "Reference image is missing or exceeds 20 MB.")
-    tokens = (0, 0)
-    meter = None
     mode = "local-single"
     try:
         if multi_items is not None:
@@ -1084,29 +1052,20 @@ async def _local_dimension_response(files, multi_items, single_spec, width, heig
             try:
                 result = await asyncio.to_thread(_run_heavy, f"{sku}/dimension", dimension_local.single_dimension,
                                                  data, spec)
-            except dimension_local.CutoutUnavailable as exc:
-                if os.getenv("DEMAISON_DIMENSION_GEMINI_PREP", "1").strip() == "0":
-                    print(f"[MAISON STUDIO] {sku}/dimension: local cut-out unavailable ({exc}); preparation off", flush=True)
-                    raise HTTPException(422, cm.PLAIN_BACKGROUND)
-                print(f"[MAISON STUDIO] {sku}/dimension: local cut-out unavailable ({exc}); "
-                      "ONE Gemini white-background preparation request", flush=True)
-                prepared, label, meter = await asyncio.to_thread(_gemini_white_preparation, data, sku)
-                tokens = _meter_tokens(meter)
-                result = await asyncio.to_thread(_run_heavy, f"{sku}/dimension", dimension_local.single_dimension,
-                                                 prepared, spec)
-                result.method = "gemini-white-preparation"
+            except dimension_local.CutoutUnavailable:
+                raise HTTPException(422, cm.PLAIN_BACKGROUND) from None
     except HTTPException:
         raise
     except Exception as exc:
-        await asyncio.to_thread(maison_record, sku, "dimension", label, False, *tokens,
-                                variation=variation, regeneration=regeneration, provider_calls=meter.calls if meter else [])
+        await asyncio.to_thread(maison_record, sku, "dimension", label, False,
+                                variation=variation, regeneration=regeneration, provider_calls=[])
         print(f"[MAISON STUDIO] {sku}/dimension (local renderer): {type(exc).__name__}: {exc}", flush=True)
-        raise HTTPException(500, cm.GENERATION_FAILED)
+        raise HTTPException(500, cm.GENERATION_FAILED) from None
     print(f"[MAISON STUDIO] {sku}/dimension local render: {result.audit.status} issues={result.audit.issues} "
           f"metrics={result.audit.metrics} method={result.method} font={dimension_local.dr.label_text.diagnostics()}",
           flush=True)
-    await asyncio.to_thread(maison_record, sku, "dimension", label, result.audit.passed, *tokens,
-                            variation=variation, regeneration=regeneration, provider_calls=meter.calls if meter else [])
+    await asyncio.to_thread(maison_record, sku, "dimension", label, result.audit.passed,
+                            variation=variation, regeneration=regeneration, provider_calls=[])
     headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""), "X-DeMaison-Category": "dimension",
                "X-DeMaison-Dimension-Mode": mode}
     headers.update(result.headers())
@@ -1140,22 +1099,43 @@ def _run_heavy(tag, fn, *args):
 # DEMAISON_DIMENSION_LOCAL_V4_END
 
 
-# DEMAISON_WHITE_VIEWS_V5: the uploaded photo already shows the requested angle -> local white image, no credits.
-async def _white_local_response(data, sku, variation, angle_source, regeneration):
-    try:
-        content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data)
-    except Exception as exc:
-        content, report = None, {"reason": f"{type(exc).__name__}: {exc}"}
-    print(f"[MAISON STUDIO] {sku}/white angle {variation} local ({angle_source}): "
-          f"{'used' if content else 'not reliable - using the paid view'} {report}", flush=True)
-    if not content:
-        return None
-    await asyncio.to_thread(maison_record, sku, "white", "local-white-background", True,
+async def _white_local_response(upload, sku, variation, angle_source, reference_angle, regeneration):
+    from backend.services import local_white_client
+
+    if variation not in white_views.ANGLES:
+        raise HTTPException(422, "White variation must be between 1 and 4")
+    data = await upload.read(20 * 1024 * 1024 + 1)
+    if not data or len(data) > 20 * 1024 * 1024:
+        raise HTTPException(422, "Reference image is missing or exceeds 20 MB.")
+
+    content = None
+    mode = "local-original"
+    uploaded_view = white_views.has_uploaded_view(variation, angle_source)
+    if uploaded_view:
+        try:
+            content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data)
+            print(f"[MAISON STUDIO] {sku}/white angle {variation} cut-out: {report}", flush=True)
+        except (OSError, ValueError):
+            raise HTTPException(422, "This reference photo could not be opened.") from None
+
+    if content is None:
+        mode = "local-3d"
+        try:
+            # The worker receives one photo, and caches its reconstruction across all requested camera views.
+            rendered = await local_white_client.render(data, variation, variation if uploaded_view else reference_angle)
+            content = await asyncio.to_thread(white_views.finish_reconstruction, rendered)
+        except local_white_client.InvalidReference:
+            raise HTTPException(422, cm.PLAIN_BACKGROUND) from None
+        except (local_white_client.RendererUnavailable, OSError, ValueError):
+            await asyncio.to_thread(maison_record, sku, "white", mode, False,
+                                    variation=variation, regeneration=regeneration, provider_calls=[])
+            raise HTTPException(503, cm.WHITE_RENDERER_UNAVAILABLE) from None
+
+    await asyncio.to_thread(maison_record, sku, "white", mode, True,
                             variation=variation, regeneration=regeneration, provider_calls=[])
-    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""), "X-DeMaison-Category": "white",
-               "X-DeMaison-White-Mode": "local-original"}
-    headers.update(cm.headers(*cm.status("ready")))
-    memory_guard.release()
+    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""),
+               "X-DeMaison-Category": "white", "X-DeMaison-White-Mode": mode}
+    headers.update(cm.headers(*cm.status("ready" if mode == "local-original" else "review")))
     return Response(content=content, media_type="image/jpeg", headers=headers)
 
 
@@ -1181,11 +1161,6 @@ def _review_state(category, multi_verdict, single_dim_status, infographic_check,
         if closeup_qa_header and closeup_qa_header not in ("ok",):
             return cm.status("review")
         return cm.status("ready")
-    if category == "white":
-        # A Gemini white-background view is a NEW camera position (angle 2-4, or angle 1 when the local cut-out
-        # was not reliable): nothing compares it with the original, so a person checks it. Never "failed" -
-        # no check failed; the check simply was not performed. (Local angle-1 views are "ready".)
-        return cm.status("review")
     return cm.status("ready")
 
 
@@ -1281,25 +1256,15 @@ async def generate(
         except single_dim.DimensionInputError as exc:
             raise HTTPException(422, str(exc))
 
-    # DEMAISON_DIMENSION_LOCAL_V4: hybrid dimension images (default). Product pixels from the seller's photo,
-    # every line / arrow / number / unit drawn locally from the exact typed values, then audited. No Gemini
-    # request unless a single product cannot be cut out locally (then ONE white-background preparation request).
-    if category == "dimension" and dimension_local.local_enabled():
+    # White and Dimension return before looking up any Gemini settings.
+    if category == "dimension":
         return await _local_dimension_response(files, multi_items, single_dim_spec, width, height, depth, unit,
                                                diameter, sku, variation, regeneration)
 
-    # DEMAISON_WHITE_VIEWS_V5: hybrid white background - the uploaded photo already is this angle.
-    if category == "white" and variation == 1 and len(files) == 1 and not angle_source.strip():
-        angle_source = "primary"
-    if category == "white" and files and white_views.local_allowed(variation, angle_source):
-        _wdata = await files[0].read(20 * 1024 * 1024 + 1)
-        if _wdata and len(_wdata) <= 20 * 1024 * 1024:
-            _local = await _white_local_response(_wdata, sku, variation, angle_source, regeneration)
-            if _local is not None:
-                return _local
-        _seek = getattr(files[0], "seek", None)
-        if _seek is not None:
-            await _seek(0)
+    if category == "white":
+        if variation == 1 and len(files) == 1 and not angle_source.strip():
+            angle_source = "primary"
+        return await _white_local_response(files[0], sku, variation, angle_source, reference_angle, regeneration)
 
     meter = None
     first_reference_bytes = b""
@@ -1831,14 +1796,6 @@ Generate ONE clean dimension image using Gemini.
                 print(f"[MAISON STUDIO] {sku}/closeup: multi-product close-up "
                       f"({closeup_multi.category_of(note, seller_names)})", flush=True)
         # DEMAISON_CLOSEUP_V40_PROMPT_END
-        # DEMAISON_WHITE_VIEWS_V5: ONE authoritative white-background prompt (replaces the stacked V8-V19 blocks,
-        # which named the four angles in different orders).
-        if category == "white":
-            prompt = white_views.build_white_prompt(
-                variation, product_identity.identity_block(product_set, seller_names, len(files), "photograph"), note,
-                uploaded_view=white_views.has_uploaded_view(variation, angle_source), reference_angle=reference_angle,
-            )
-
         # DEMAISON_SINGLE_DIMENSION_V1: ONE authoritative single-product dimension prompt. It REPLACES the
         # stacked historical blocks above, which contradicted each other ("the server will add arrows" vs
         # "draw arrows") and named the axes differently from the values. Still exactly one paid request.
@@ -2163,7 +2120,7 @@ Generate ONE clean dimension image using Gemini.
             # Never overlay another infographic or measurement arrows on the model result.
             # Non-white images should fill square without blurred sidebars.
 
-            canvas = white_views.finish_generated(source) if category == "white" else source
+            canvas = source
             # DEMAISON_UNIVERSAL_INFOGRAPHIC_COMPOSE_V1
             if category == "infographic":
                 from backend.services.infographic_composer import compose_infographic
@@ -2217,8 +2174,6 @@ Generate ONE clean dimension image using Gemini.
         response_headers = {"Cache-Control": "no-store"}
         response_headers["X-DeMaison-SKU"] = quote(str(sku)[:180], safe="")
         response_headers["X-DeMaison-Category"] = str(category)[:60]
-        if category == "white":
-            response_headers["X-DeMaison-White-Mode"] = "generated-view"
         if multi_items is not None:
             response_headers["X-DeMaison-Dimension-Mode"] = "gemini-multi-item"
             response_headers["X-DeMaison-Dimension-Verified"] = multi_verdict.status

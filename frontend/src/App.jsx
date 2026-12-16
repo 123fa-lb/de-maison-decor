@@ -298,6 +298,7 @@ function StudioApp({ onLogout }) {
       const detail = await r.json().catch(() => ({}));
       if ((r.status === 422 || r.status === 503) && type === 'dimension' && p.multiItem && detail.detail && detail.detail.message) throw new Error(`${p.sku} multi-item dimensions: ${detail.detail.message}`);
       // Seller-correctable 422 (e.g. an invalid dimension value): show the server's message, no credits were used.
+      if (r.status === 503 && type === 'white' && detail.detail === 'Local white-angle rendering is unavailable. Please try again in a moment.') throw new Error(detail.detail);
       if (r.status === 422 && typeof detail.detail === 'string' && detail.detail) throw new Error(`${p.sku} ${type}: ${detail.detail}`);
       if (r.status === 422 && detail.detail && detail.detail.message) throw new Error(`${p.sku} ${type}: ${detail.detail.message}`);
       throw new Error(`${p.sku} ${type}: Image generation could not be completed. Please try again.`);
@@ -501,7 +502,7 @@ function StudioApp({ onLogout }) {
             </section>}
             <div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Back to SKU settings</button><button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Export approved images</button></div></>}
           <ErrorText value={error} />
-          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. The uploaded view is prepared locally when possible. White angles missing from your photos are generated automatically and can use image credits. Dimension labels are drawn from your measurements. Review generated angles for product accuracy.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
+          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. White views and Dimension images use local processing. Only Lifestyle, Infographic and Close-up use Gemini. Review reconstructed White angles for product accuracy.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
         </>}
       </div>
       <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => setPage('usage')}><BarChart3 size={19} /> Usage</button><button type="button" className={page === 'history' ? 'active' : ''} onClick={() => setPage('history')}><Layers size={19} /> Images</button></nav>

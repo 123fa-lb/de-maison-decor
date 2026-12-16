@@ -6,8 +6,7 @@ Single product
     photo -> cut-out (local rembg; plain light backgrounds also work without rembg) -> product placed on a
     2000 px white square -> lines / arrowheads / labels placed from the product's real outline
     (dimension_render.layout_single) -> audit of the final pixels.
-    Gemini is used only when no local cut-out is possible (busy background AND no rembg): ONE request that
-    returns the same product on plain white, which is then cut out locally. Gemini never writes measurements.
+    A reference that cannot be separated locally needs to be replaced with a photo on a plain light background.
 
 Multi-product set
     existing free preflight (piece detection, ordering, Piece # mapping, scale checks) -> canvas of the original
@@ -15,11 +14,9 @@ Multi-product set
     locally in the reference style (thin black lines, no arrowheads) -> audit + independent line detector.
     No Gemini request at all.
 
-Disable with DEMAISON_DIMENSION_RENDERER=gemini (the V3 behaviour: Gemini draws the measurements).
 """
 
 import gc
-import os
 from dataclasses import dataclass, field
 from io import BytesIO
 
@@ -34,14 +31,6 @@ OUTPUT_SIZE = 2000
 def _release():
     from backend.services import memory_guard
     memory_guard.release()
-
-
-def renderer_mode():
-    return os.getenv("DEMAISON_DIMENSION_RENDERER", "local").strip().lower() or "local"
-
-
-def local_enabled():
-    return renderer_mode() != "gemini"
 
 
 class CutoutUnavailable(RuntimeError):
