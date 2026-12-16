@@ -49,6 +49,19 @@ For each candidate pick the image where the feature is clearest and largest and 
 Reply with ONLY one JSON object, no markdown, in exactly this form:
 {"product_type": "...", "candidates": [{"feature_name": "3-6 words", "feature_description": "max 30 words describing only what is visibly there: shapes, finish, colour, parts", "image_index": 0, "box_2d": [0, 0, 0, 0], "distinctiveness": 0.0, "confidence": 0.0}]}"""
 
+SET_CHECK_PROMPT = """The uploaded photographs show a single product or a set sold together. Multiple photos may show
+different views of the same items. First look for independent products visible together, including distinct items that
+are partly cropped by the frame. Ignore reflections, attached parts, packaging, and props. A cup and its lid are one
+product. Separate spoons, forks, ladles, bowls, or vases can form a set.
+
+If multiple distinct products are clearly visible as a set, reply with only a JSON object:
+{"product_scope":"set","visible_items":2,"category":"utensils"}
+Use the number of independently identifiable items visible together, and select the category
+"utensils", "candle", "bowl", "vase", or "generic". If the references clearly show one product, follow the feature
+instructions below and add "product_scope":"single" to the JSON. If the scope is unclear, return only
+{"product_scope":"uncertain"} without choosing a feature.
+"""
+
 VERIFY_PROMPT = """The attached image is a crop of a product photograph, prepared as the reference for a macro detail photo of this feature: "{name}" ({desc}).
 
 Judge the crop honestly:
@@ -308,13 +321,15 @@ def verify_candidate(client, types, images, cand, model):
     return ok, {"confidence": conf, "issue": _clean(data.get("issue"), 100)}
 
 
-def analyze_feature(client, types, ref_parts, model, note=""):
+def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=False):
     """
-    Returns a validated dict (same keys as before, plus 'verified' and 'considered') or None.
+    Returns a verified feature, a set classification when detect_set is enabled, or None.
     Never raises. At most 1 analysis + MAX_VERIFY verification text requests.
     """
     try:
         prompt = ANALYSIS_PROMPT
+        if detect_set:
+            prompt = SET_CHECK_PROMPT + "\n\n" + ANALYSIS_PROMPT.partition("\n\n")[2]
         if note and note.strip():
             prompt += "\nSeller note (context only): " + _clean(note, 300)
         response = client.models.generate_content(
@@ -324,6 +339,21 @@ def analyze_feature(client, types, ref_parts, model, note=""):
             config=types.GenerateContentConfig(response_mime_type="application/json",
                                                temperature=0.2),
         )
+        if detect_set:
+            match = re.search(r"\{.*\}", getattr(response, "text", None) or "", re.S)
+            try:
+                scope = json.loads(match.group(0)) if match else {}
+            except json.JSONDecodeError:
+                scope = {}
+            if isinstance(scope, dict) and scope.get("product_scope") == "set":
+                count = scope.get("visible_items")
+                if isinstance(count, int) and count >= 2:
+                    category = scope.get("category")
+                    if category not in ("utensils", "candle", "bowl", "vase"):
+                        category = "generic"
+                    return {"product_scope": "set", "category": category}
+            if not isinstance(scope, dict) or scope.get("product_scope") != "single":
+                return None
         usage = getattr(response, "usage_metadata", None)
         cands = parse_candidates(getattr(response, "text", None), len(ref_parts))
         images = _decode_images(ref_parts)

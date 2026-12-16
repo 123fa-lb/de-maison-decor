@@ -85,3 +85,11 @@ locally. Gemini generates the missing camera angles, and the backend
 fits those images on a white square canvas. Gemini also generates
 Lifestyle, Infographic and Close-up. Both Dimension modes use the local
 renderer and entered measurements.
+
+
+### Close-ups of product sets
+
+Choose Close-up for the SKU holding the reference photos. The studio checks
+whether the photos show a set and uses a grouped macro composition when
+several pieces are visible together. The multi-item measurements checkbox
+controls Dimension images.

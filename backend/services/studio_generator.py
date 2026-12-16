@@ -1250,6 +1250,7 @@ async def generate(
     first_reference_bytes = b""
     product_set = None
     closeup_is_multi = False
+    closeup_scope_unknown = False
     infographic_recipe = None
     multi_local = None
     multi_restored = False
@@ -1343,9 +1344,13 @@ async def generate(
         # DEMAISON_PRODUCT_COUNT_V1: FREE local count of the products in the first reference photo, so a set is
         # shown completely (Infographic, Lifestyle). Uncertain counts are flagged, never guessed.
         if category in ("infographic", "lifestyle", "closeup", "white") and os.getenv("DEMAISON_PRODUCT_COUNT", "1").strip() != "0":
-            product_set = await asyncio.to_thread(_count_products, first_reference_bytes, note, set_count)
-            print(f"[MAISON STUDIO] {sku}/{category} product count: {product_set.count} "
-                  f"confident={product_set.confident} ({product_set.reason})", flush=True)
+            if category == "closeup":
+                product_set = await asyncio.to_thread(closeup_multi.count_reference_products, parts, note, set_count)
+            else:
+                product_set = await asyncio.to_thread(_count_products, first_reference_bytes, note, set_count)
+            if product_set is not None:
+                print(f"[MAISON STUDIO] {sku}/{category} product count: {product_set.count} "
+                      f"confident={product_set.confident} ({product_set.reason})", flush=True)
 
         prompt = (
 
@@ -1761,21 +1766,15 @@ Generate ONE clean dimension image using Gemini.
 
         # DEMAISON_DIMENSION_ARROWS_V2_END
 
-        # DEMAISON_CLOSEUP_V40_PROMPT_START
-        # Single authoritative Close-up prompt. This REPLACES (does not append to)
-        # everything assembled above for this category, and supersedes the former
-        # V31 / V34 / V36 / V37 close-up blocks, which contradicted each other.
-        # Still exactly ONE paid Gemini image request; no retries.
         if category == "closeup":
-            prompt = build_closeup_prompt(note)
-            # DEMAISON_MULTI_CLOSEUP_V5: a set gets ONE combined close-up of several original pieces (no analysis
-            # request, no single-feature crop). Single products keep the existing close-up flow.
-            if closeup_multi.is_multi(product_set, seller_names, set_count):
-                closeup_is_multi = True
+            closeup_is_multi = closeup_multi.is_multi(product_set, seller_names, set_count)
+            closeup_scope_unknown = not closeup_is_multi and (product_set is None or not product_set.confident)
+            if closeup_is_multi:
                 prompt = closeup_multi.build_multi_closeup_prompt(note, product_set, seller_names, len(files))
-                print(f"[MAISON STUDIO] {sku}/closeup: multi-product close-up "
-                      f"({closeup_multi.category_of(note, seller_names)})", flush=True)
-        # DEMAISON_CLOSEUP_V40_PROMPT_END
+            elif closeup_scope_unknown:
+                prompt = closeup_multi.build_auto_closeup_prompt(note, len(files))
+            else:
+                prompt = build_closeup_prompt(note)
         if category == "white":
             prompt = white_views.build_white_prompt(
                 variation,
@@ -1817,7 +1816,7 @@ Generate ONE clean dimension image using Gemini.
         # Close-up only. ONE small text-only request picks the feature; its box becomes
         # a reference crop for the single paid image request. Any failure falls back to
         # the single-request prompt. Disable with DEMAISON_CLOSEUP_ANALYSIS=0.
-        closeup_mode = "single"
+        closeup_mode = "multi-product" if closeup_is_multi else ("auto" if closeup_scope_unknown else "single")
         closeup_qa_ctx = None  # DEMAISON_FIX_V4: (analysis, reference image) for the result check
         if category == "closeup":
             # Optional: use a different (e.g. higher-resolution) image model for Close-up ONLY.
@@ -1829,8 +1828,14 @@ Generate ONE clean dimension image using Gemini.
                 analysis = await asyncio.to_thread(analyze_feature,
                     client, types, list(parts[:-1]),
                     os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(), note,
+                    detect_set=closeup_scope_unknown,
                 )
-                if analysis:
+                if analysis and analysis.get("product_scope") == "set":
+                    closeup_mode = "multi-product"
+                    parts[-1] = types.Part.from_text(text=closeup_multi.build_multi_closeup_prompt(
+                        note, product_set, seller_names, len(files), category=analysis["category"],
+                    ))
+                elif analysis:
                     # Decode the high-resolution copy of only the reference chosen by the analysis.
                     source_index = min(analysis["image_index"], len(files) - 1)
                     upload = files[source_index]

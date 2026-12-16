@@ -1,6 +1,6 @@
 # DEMAISON_MULTI_CLOSEUP_V5
 """
-Multi-product close-up (sets): ONE Gemini image request, no analysis request (pure functions here).
+Detect sets from the references and build the grouped close-up prompt.
 
 The seller's references (bronze twisted-handle and silver hammered-handle serving sets) show what is wanted: not a
 zoom of one piece, but a professional COMBINED close-up of several original pieces lying diagonally and parallel,
@@ -9,7 +9,7 @@ to run out of the frame, on a clean white / light neutral background with true m
 
 The approach is generalised by category (keywords from the seller's notes / piece names):
   utensils, candle holders, bowls & platters, vases, other decor sets.
-The existing single-product close-up (feature analysis + crop) is unchanged and still used for single products.
+References with separate visible pieces can go straight to one Gemini image request.
 """
 
 import re
@@ -55,6 +55,24 @@ def category_of(note="", item_names=None):
     return "generic"
 
 
+def count_reference_products(ref_parts, note="", set_count=0):
+    """Look for co-visible pieces without adding counts across different photos."""
+    from backend.services import memory_guard, product_count
+
+    first = None
+    with memory_guard.heavy_section("product-count"):
+        for part in ref_parts:
+            data = getattr(getattr(part, "inline_data", None), "data", None)
+            if not data:
+                continue
+            result = product_count.analyse(data, note, stated_count=set_count, allow_cropped=True)
+            if first is None:
+                first = result
+            if result.is_set or result.cropped_set:
+                return result
+    return first
+
+
 def is_multi(count_result=None, item_names=None, set_count=0):
     try:
         stated = int(set_count or 0)
@@ -62,13 +80,15 @@ def is_multi(count_result=None, item_names=None, set_count=0):
         stated = 0
     if stated >= 2 or len(item_names or []) >= 2:
         return True
-    return bool(count_result is not None and count_result.confident and count_result.count >= 2)
+    return bool(count_result is not None and (
+        count_result.is_set or count_result.cropped_set or count_result.seller_count >= 2
+    ))
 
 
 def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_refs=1, category=None):
     from backend.services.product_identity import parse_item_names, references_rule
     names = parse_item_names(item_names)
-    cat = category or category_of(note, item_names)
+    cat = category if category in ARRANGE else category_of(note, item_names)
     sections = [
         "You are a professional product photographer shooting ONE premium, photorealistic, square 1:1 CLOSE-UP "
         "photograph of a SET of real products. The attached photographs are the only source of truth for every piece.",
@@ -76,7 +96,9 @@ def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_re
         "single product and NOT a full catalogue shot of the whole set.\n- " + ARRANGE[cat] + "\n- The camera is close: "
         "the important portions fill the frame - " + FOCUS[cat] + ".\n- Frame tightly enough that at least one piece "
         "extends beyond the frame. Keep each featured detail sharp and fully visible. Use the reference set to choose "
-        "the pieces for this composition; open space around every complete piece would be a catalogue shot.",
+        "the pieces for this composition; open space around every complete piece would be a catalogue shot. "
+        "For cutlery, keep the utensils parallel on a diagonal: several polished bowls or working ends should be "
+        "recognizable, and long handles can leave the frame. Preserve each piece's finish and handle pattern.",
         "PHOTOGRAPHY\n- Clean pure white or very light neutral seamless background, soft professional studio light, a "
         "gentle natural shadow, shallow but sufficient depth of field so the key details are crisp.\n- Realistic material "
         "rendering: true metallic reflections and highlights, real glaze, glass or wood behaviour; the original colours "
@@ -91,8 +113,36 @@ def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_re
     ]
     if names:
         sections.append("REAL SET PIECES (identity reference): " + "; ".join(names) + ".")
-    elif count_result is not None and count_result.confident:
-        sections.append(f"The reference set has {count_result.count} separate pieces.")
+    elif count_result is not None and count_result.is_set:
+        count = count_result.count
+        sections.append(f"The reference set has {count} separate pieces.")
+        if count <= 4:
+            sections.append("Include a recognizable portion of each piece, even when part of it is cropped.")
+    elif count_result is not None and count_result.cropped_set and count_result.count <= 4:
+        sections.append("Include each distinct piece recognizable in the cropped reference. Keep visible details sharp "
+                        "and let the parts already off frame stay off frame.")
+    cleaned = " ".join(str(note or "").split())[:400]
+    if cleaned:
+        sections.append("SELLER NOTES (facts only, never shown as text): " + cleaned)
+    return "\n\n".join(sections)
+
+
+def build_auto_closeup_prompt(note="", n_refs=1):
+    """Let image generation resolve the type when no earlier evidence was conclusive."""
+    from backend.services.product_identity import references_rule
+
+    sections = [
+        "Produce one tightly framed 1:1 studio close-up from the uploaded reference photographs.",
+        references_rule(n_refs),
+        "First inspect the references for separately identifiable products visible together. Treat attached parts, "
+        "reflections and additional views of the same item as one product.",
+        "If the photos show a set, make a combined macro of several real pieces together. For cutlery, arrange "
+        "the pieces diagonally and roughly parallel, keep the bowls, tines and textured handle sections sharp, "
+        "and let the long handles continue beyond the frame. Keep the original material and finish of each piece.",
+        "If the photos show one item, make a tight macro of its distinctive texture, finish or construction detail.",
+        "Use a clean white or light neutral studio background. Keep the original product details and colors. "
+        "Avoid invented or duplicated products, graphics, borders and collage layouts.",
+    ]
     cleaned = " ".join(str(note or "").split())[:400]
     if cleaned:
         sections.append("SELLER NOTES (facts only, never shown as text): " + cleaned)

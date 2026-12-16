@@ -330,6 +330,9 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
         if category == "white":
             from backend.services.white_views import build_white_prompt
             prompt = build_white_prompt(variation, note=note)
+        elif category == "closeup":
+            from backend.services.closeup_multi import build_auto_closeup_prompt
+            prompt = build_auto_closeup_prompt(note)
         else:
             prompt = maison_prompt(category, sku, note, width, height, depth, unit, variation)
 
