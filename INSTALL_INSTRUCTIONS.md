@@ -76,3 +76,13 @@ Use `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) as a secret on Render. Set
 `GEMINI_IMAGE_MODEL` only when using a different image-capable model. Provider
 usage is recorded in `image_usage`. The report displays usage from generation
 responses, and links to AI Studio for the actual prepaid balance.
+
+
+### Generating from one reference photo
+
+The full set uses one photo per SKU. The White workflow keeps the uploaded
+view where local preparation works and generates the other viewpoints with
+Gemini, then fits those images on a white square canvas. For bulk jobs,
+select individual photos to use their filenames as SKUs, or upload a folder
+or ZIP that groups multiple references by SKU. Dimension requires your
+measurements for the product or each piece in a set.

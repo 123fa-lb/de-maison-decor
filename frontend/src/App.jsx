@@ -19,6 +19,7 @@ const CATEGORIES = [
   { key: 'closeup', title: 'Close-up' },
 ];
 const blankCounts = () => Object.fromEntries(CATEGORIES.map(c => [c.key, 0]));
+const skuFromFilename = name => name.replace(/\.[^.]+$/, '');
 const imgFile = name => /\.(jpe?g|png|webp)$/i.test(name) && !/(^|\/)(\.|__MACOSX)/.test(name);
 const clean = name => String(name || 'Product').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || 'Product';
 function imageURL(blob) { return URL.createObjectURL(blob); }
@@ -72,7 +73,7 @@ function groupedProducts(entries, type) {
   for (let i = 0; i < valid.length; i++) {
     const item = valid[i];
     const parts = paths[i];
-    const sku = type === 'single' ? item.file.name.replace(/\.[^.]+$/, '')
+    const sku = type === 'single' || parts.length === 1 ? skuFromFilename(item.file.name)
       : stripCollectionRoot ? (parts[1] || parts[0]) : parts[0];
     const key = clean(sku);
     if (!groups.has(key)) groups.set(key, {
@@ -123,6 +124,7 @@ function StudioApp({ onLogout }) {
   const completed = progress.total > 0 && progress.done === progress.total && !working;
   const visible = useMemo(() => products.filter(p => p.sku.toLowerCase().includes(query.toLowerCase())), [products, query]);
   const liveUrls = useRef(new Set());
+  const batchImagesRef = useRef(null);
   function resultUrl(blob) {
     const url = imageURL(blob);
     liveUrls.current.add(url);
@@ -251,11 +253,19 @@ function StudioApp({ onLogout }) {
   async function requestImage(p, type, number, opts = {}) {
     const form = new FormData();
     const ranked = rankFiles(p.files);
-    // V11.2: prefer a matching supplied angle, but accept just one photo.
-    const named = type === 'white' ? ranked.find(f => angleRank(f) === number) : undefined;
-    const unlabelledHero = type === 'white' && number === 1 ? ranked.find(f => angleRank(f) === 99) : undefined;
-    const preferred = named || unlabelledHero || ranked[0];
-    const angleSource = named ? 'named' : unlabelledHero ? 'primary' : '';
+    // A single upload is the hero reference even if its filename is a number or SKU.
+    const named = type === 'white' && ranked.length > 1
+      ? ranked.find(f => angleRank(f) === number)
+      : undefined;
+    const hero = type === 'white' && number === 1
+      ? ranked.find(f => ranked.length === 1 || angleRank(f) === 99)
+      : undefined;
+    const preferred = named || hero || ranked[0];
+    if (type === 'white') {
+      form.append('angle_source', named ? 'named' : hero ? 'primary' : 'generated');
+      const referenceAngle = ranked.length > 1 && preferred ? angleRank(preferred) : 99;
+      if (referenceAngle !== 99) form.append('reference_angle', String(referenceAngle));
+    }
     const sourceFiles = preferred ? [preferred, ...ranked.filter(f => f !== preferred)] : [];
     sourceFiles.slice(0, 6).forEach(f => form.append('files', f, f.name));
     // DEMAISON_CUSTOM_INFOGRAPHIC_COLOR_V1: use existing backend note field only.
@@ -274,7 +284,6 @@ function StudioApp({ onLogout }) {
     if (type === 'dimension' && p.multiItem) form.append('items_json', JSON.stringify(itemsPayload(p.items || [])));
     if (type === 'infographic') form.append('infographic_theme', p.infographicTheme || 'lifestyle'); // DEMAISON_INFOGRAPHIC_THEMES_V1
     if (type === 'infographic') form.append('infographic_text', p.infographicText || '');
-    if (angleSource) form.append('angle_source', angleSource);
     // DEMAISON_INFOGRAPHIC_DESIGNS_V3: design number - Generate starts at the chosen type (image N -> N-1), every
     // Regenerate sends the next number, so each click is ONE new, structurally different design.
     if (type === 'infographic') form.append('infographic_design', String(opts.designIndex ?? (number - 1)));
@@ -424,13 +433,13 @@ function StudioApp({ onLogout }) {
         {page === 'history' ? <GeneratedHistory /> : page === 'usage' ? <DeMaisonReport /> : <>
           <div className="stepbar"><span className={step >= 1 ? 'on' : ''}>01 Upload</span><ChevronRight size={15} /><span className={step >= 2 ? 'on' : ''}>02 Configure</span><ChevronRight size={15} /><span className={step >= 3 ? 'on' : ''}>03 Create</span><ChevronRight size={15} /><span className={step >= 4 ? 'on' : ''}>04 Download</span></div>
           {step === 1 && <div className="upload-layout">
-            <section className="panel"><div className="section-kicker">SINGLE PRODUCT</div><h2>One image</h2><p>Upload one product photo to request the full 8-image set. Additional angles are optional.</p><button className="upload-single" disabled={uploading} onClick={() => imageRef.current?.click()}><ImagePlus size={27} /><span>Choose product image</span><small>JPG, PNG or WEBP</small></button><input ref={imageRef} type="file" hidden accept="image/jpeg,image/png,image/webp" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'single'); }} /></section>
-            <section className="panel batch-panel"><div className="section-kicker">MULTIPLE PRODUCTS</div><h2>SKU folder or ZIP</h2><p>Put each SKU in its own subfolder. Name existing views front, three-quarter, side or top so the studio can use the matching photos.</p>
-              <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { e.preventDefault(); setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); const files = Array.from(e.dataTransfer.files); if (files.length === 1 && /\.zip$/i.test(files[0].name)) handleImport(files, 'zip'); else handleImport(files, 'drop', e.dataTransfer.items); }}><UploadCloud size={31} /><strong>Drag & drop your folder or ZIP</strong><small>Or choose one of the options below</small><div className="drop-actions"><button disabled={uploading} onClick={() => folderRef.current?.click()}><FolderOpen size={16} /> Select folder</button><button disabled={uploading} onClick={() => zipRef.current?.click()}><FileArchive size={16} /> Select ZIP</button></div></div>
-              <input ref={folderRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'folder'); }} /><input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'zip'); }} />
+            <section className="panel"><div className="section-kicker">SINGLE PRODUCT</div><h2>One image</h2><p>One reference photo is enough for four white views and the rest of your image set.</p><button className="upload-single" disabled={uploading} onClick={() => imageRef.current?.click()}><ImagePlus size={27} /><span>Choose product image</span><small>JPG, PNG or WEBP</small></button><input ref={imageRef} type="file" hidden accept="image/jpeg,image/png,image/webp" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'single'); }} /></section>
+            <section className="panel batch-panel"><div className="section-kicker">MULTIPLE PRODUCTS</div><h2>Bulk product photos</h2><p>Select one photo per SKU, or upload a folder or ZIP grouped by SKU.</p>
+              <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { e.preventDefault(); setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); const files = Array.from(e.dataTransfer.files); if (files.length === 1 && /\.zip$/i.test(files[0].name)) handleImport(files, 'zip'); else handleImport(files, 'drop', e.dataTransfer.items); }}><UploadCloud size={31} /><strong>Drop your photos, folder or ZIP</strong><small>Or choose one of the options below</small><div className="drop-actions"><button disabled={uploading} onClick={() => batchImagesRef.current?.click()}><ImagePlus size={16} /> Select photos</button><button disabled={uploading} onClick={() => folderRef.current?.click()}><FolderOpen size={16} /> Select folder</button><button disabled={uploading} onClick={() => zipRef.current?.click()}><FileArchive size={16} /> Select ZIP</button></div></div>
+              <input ref={batchImagesRef} type="file" hidden multiple accept="image/jpeg,image/png,image/webp" onChange={e => { const files = [...e.target.files]; e.target.value = ''; handleImport(files, 'photos'); }} /><input ref={folderRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'folder'); }} /><input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'zip'); }} />
             </section><div className="notice full"><ShieldCheck size={18} /> Original images remain unchanged. The final ZIP contains one folder per SKU, with images numbered directly inside each SKU folder.</div></div>}
           {step === 2 && <><div className="section-top"><div><h2>Configure image creation</h2><p>{products.length} SKU(s) imported · {total} images selected</p></div><button className="secondary" onClick={() => setStep(1)}><ArrowLeft size={16} /> Change upload</button></div>
-            <div className="toolbar"><div className="presets"><button onClick={applyPreset}>Client preset: 8 / SKU <small>4 white + 4 others</small></button></div><div className="search"><Search size={17} /><input placeholder="Find SKU" value={query} onChange={e => setQuery(e.target.value)} /></div></div>
+            <div className="toolbar"><div className="presets"><button onClick={applyPreset}>Full set: 8 per SKU <small>4 white + 4 others</small></button></div><div className="search"><Search size={17} /><input placeholder="Find SKU" value={query} onChange={e => setQuery(e.target.value)} /></div></div>
             <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div><div className="qty-grid">{CATEGORIES.map(c => <div className="qty" key={c.key}><span>{c.title}</span><div className="count"><button onClick={() => quantity(p.id, c.key, -1)} aria-label={`Decrease ${c.title}`}><Minus size={14} /></button><strong>{p.counts[c.key]}</strong><button onClick={() => quantity(p.id, c.key, 1)} aria-label={`Increase ${c.title}`}><Plus size={14} /></button></div></div>)}</div><div className="sku-extras">
                   {/* DEMAISON_COMPACT_OPTIONS_V3: two-row compact UI; original requestImage note flow unchanged. */}
                   <label>Special instructions<input value={p.note} placeholder="Optional product-specific instructions" onChange={e => patch(p.id, { note: e.target.value })} /></label>
@@ -492,7 +501,7 @@ function StudioApp({ onLogout }) {
             </section>}
             <div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Back to SKU settings</button><button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Export approved images</button></div></>}
           <ErrorText value={error} />
-          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. White views use matching photos when they can be prepared locally. Missing angles and difficult cut-outs may use image credits. Dimension labels are drawn from your measurements. Review generated angles for product accuracy.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
+          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. The uploaded view is prepared locally when possible. White angles missing from your photos are generated automatically and can use image credits. Dimension labels are drawn from your measurements. Review generated angles for product accuracy.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
         </>}
       </div>
       <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => setPage('usage')}><BarChart3 size={19} /> Usage</button><button type="button" className={page === 'history' ? 'active' : ''} onClick={() => setPage('history')}><Layers size={19} /> Images</button></nav>

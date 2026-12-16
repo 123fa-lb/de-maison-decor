@@ -1221,6 +1221,7 @@ async def generate(
     item_names: str = Form(""),
     # DEMAISON_WHITE_VIEWS_V5: "primary" (first photo, angle 1), "named" (file named for this angle) or "".
     angle_source: str = Form(""),
+    reference_angle: int = Form(0),
     # The seller's own infographic wording (also merged into the note by the frontend).
     infographic_text: str = Form(""),
 
@@ -1288,6 +1289,8 @@ async def generate(
                                                diameter, sku, variation, regeneration)
 
     # DEMAISON_WHITE_VIEWS_V5: hybrid white background - the uploaded photo already is this angle.
+    if category == "white" and variation == 1 and len(files) == 1 and not angle_source.strip():
+        angle_source = "primary"
     if category == "white" and files and white_views.local_allowed(variation, angle_source):
         _wdata = await files[0].read(20 * 1024 * 1024 + 1)
         if _wdata and len(_wdata) <= 20 * 1024 * 1024:
@@ -1832,7 +1835,9 @@ Generate ONE clean dimension image using Gemini.
         # which named the four angles in different orders).
         if category == "white":
             prompt = white_views.build_white_prompt(
-                variation, product_identity.identity_block(product_set, seller_names, len(files), "photograph"), note)
+                variation, product_identity.identity_block(product_set, seller_names, len(files), "photograph"), note,
+                uploaded_view=white_views.has_uploaded_view(variation, angle_source), reference_angle=reference_angle,
+            )
 
         # DEMAISON_SINGLE_DIMENSION_V1: ONE authoritative single-product dimension prompt. It REPLACES the
         # stacked historical blocks above, which contradicted each other ("the server will add arrows" vs
@@ -2158,7 +2163,7 @@ Generate ONE clean dimension image using Gemini.
             # Never overlay another infographic or measurement arrows on the model result.
             # Non-white images should fill square without blurred sidebars.
 
-            canvas = source  # V17: preserve native Gemini framing
+            canvas = white_views.finish_generated(source) if category == "white" else source
             # DEMAISON_UNIVERSAL_INFOGRAPHIC_COMPOSE_V1
             if category == "infographic":
                 from backend.services.infographic_composer import compose_infographic
@@ -2212,6 +2217,8 @@ Generate ONE clean dimension image using Gemini.
         response_headers = {"Cache-Control": "no-store"}
         response_headers["X-DeMaison-SKU"] = quote(str(sku)[:180], safe="")
         response_headers["X-DeMaison-Category"] = str(category)[:60]
+        if category == "white":
+            response_headers["X-DeMaison-White-Mode"] = "generated-view"
         if multi_items is not None:
             response_headers["X-DeMaison-Dimension-Mode"] = "gemini-multi-item"
             response_headers["X-DeMaison-Dimension-Verified"] = multi_verdict.status

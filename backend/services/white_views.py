@@ -63,30 +63,39 @@ def angle_for_variation(variation):
     return v if v in ANGLES else 1
 
 
+def has_uploaded_view(variation, angle_source):
+    source = str(angle_source or "").strip().lower()
+    return source == "named" or (angle_for_variation(variation) == 1 and source == "primary")
+
+
 def local_allowed(variation, angle_source):
-    """True when the uploaded photo already shows the requested angle (see module docstring)."""
-    if not hybrid_enabled():
-        return False
-    src = str(angle_source or "").strip().lower()
-    if angle_for_variation(variation) == 1:
-        return src in ("primary", "named")
-    return src == "named"
+    return hybrid_enabled() and has_uploaded_view(variation, angle_source)
 
 
-def build_white_prompt(variation, identity="", note=""):
+def build_white_prompt(variation, identity="", note="", *, uploaded_view=False, reference_angle=0):
     """ONE authoritative prompt for a Gemini white-background view."""
     title, pose = ANGLES[angle_for_variation(variation)]
     sections = [
         "You are a professional e-commerce product photographer. Produce ONE premium, photorealistic, square 1:1 "
         "catalogue photograph of the real product(s) in the attached photographs on a pure white (#FFFFFF) seamless "
         "background.",
-        f"REQUIRED CAMERA VIEW - ANGLE {angle_for_variation(variation)}: {title}\n- {pose}.\n- The CAMERA moves to this "
-        "viewpoint; never fake a new angle by rotating, flipping, stretching or warping the existing photograph. This "
-        "view must be clearly different from the other three catalogue angles (front, three-quarter, side, top).",
+        f"REQUIRED CAMERA VIEW - ANGLE {angle_for_variation(variation)}: {title}.",
         "COMPOSITION\n- The entire product or complete set is visible, centred, comfortably large (about 75-85% of "
         "the frame) with a clear safety margin; nothing cropped.\n- Pure #FFFFFF background, no props, no text, no "
         "border; a subtle natural contact shadow only. Soft, even studio lighting; true-to-life colours and finish.",
     ]
+    if uploaded_view:
+        sections.insert(2, "The first photo already shows the requested view. Keep its camera angle and the complete "
+                           "product or set. Change only the studio background and presentation.")
+    else:
+        viewpoint = f"The first reference is a {ANGLES[reference_angle][0].lower()}." if reference_angle in ANGLES else ""
+        sections.insert(2, " ".join(part for part in [
+            pose[0].upper() + pose[1:] + ".", viewpoint,
+            "Render a distinct camera position showing the requested perspective and depth.",
+            "For a single reference, use it as the product identity and make the new view visibly distinct from it.",
+            "When an unlabelled reference already matches the target, use a distinct nearby camera position.",
+            "Keep natural proportions. Avoid rotating, flipping or warping the reference photo to imitate a new angle.",
+        ] if part))
     if identity:
         sections.append(identity)
     sections.append("UNSEEN SURFACES\n- Surfaces that are not visible in any photograph are unknown: keep them plain and "
@@ -160,3 +169,9 @@ def local_white(image_bytes, segmenter=None):
     buf = BytesIO()
     canvas.save(buf, "JPEG", quality=95, subsampling=0)
     return buf.getvalue(), report
+
+
+def finish_generated(image):
+    """Fit the complete generated frame on a square canvas without cropping or upscaling."""
+    size = min(max(image.size), CANVAS)
+    return ImageOps.pad(image, (size, size), method=Image.Resampling.LANCZOS, color="white")
