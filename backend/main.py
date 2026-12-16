@@ -71,7 +71,7 @@ def generate_white(file: UploadFile = File(...)):
         raise HTTPException(422, "This photo could not be prepared. Please try a clear product photo on a plain light background.")
     except Exception as exc:
         print(f"[Maison] White background error: {exc}", flush=True)
-        raise HTTPException(500, "Image generation could not be completed. Please try again.")
+        raise HTTPException(500, cm.GENERATION_FAILED)
 
 
 # Maison Studio: local CPU white-background generation
@@ -285,8 +285,11 @@ async def maison_generate(
     if category not in MAISON_CATEGORIES:
         raise HTTPException(400, "Unsupported image category")
     if category == "white":
-        from backend.services.studio_generator import _white_local_response
-        return await _white_local_response(file, sku, variation, "primary" if variation == 1 else "", 0, False)
+        if variation not in (1, 2, 3, 4):
+            raise HTTPException(422, "White variation must be between 1 and 4")
+        if variation == 1:
+            from backend.services.studio_generator import _white_local_response
+            return await _white_local_response(file, sku, variation, False)
     if category == "dimension":
         from backend.services.studio_generator import _local_dimension_response, single_dim
         try:
@@ -305,7 +308,7 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
     model = gemini_client.image_model()
 
     if not key:
-        raise HTTPException(503, cm.NOT_CONFIGURED)
+        raise HTTPException(503, cm.GENERATION_FAILED)
 
     data = file.file.read(20 * 1024 * 1024 + 1)
 
@@ -324,10 +327,11 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
 
         client = gemini_client.connect(key)
 
-        prompt = maison_prompt(
-            category, sku, note,
-            width, height, depth, unit, variation
-        )
+        if category == "white":
+            from backend.services.white_views import build_white_prompt
+            prompt = build_white_prompt(variation, note=note)
+        else:
+            prompt = maison_prompt(category, sku, note, width, height, depth, unit, variation)
 
         response = client.models.generate_content(
             model=model,
@@ -396,14 +400,15 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
             input_tokens, output_tokens, variation=variation
         )
 
-        return Response(
-            content=output.getvalue(),
-            media_type="image/jpeg",
-            headers={
-                "Cache-Control": "no-store", "X-DeMaison-SKU": quote(sku[:180], safe=""),
-                "X-DeMaison-Category": category,
-            }
-        )
+        headers = {
+            "Cache-Control": "no-store",
+            "X-DeMaison-SKU": quote(sku[:180], safe=""),
+            "X-DeMaison-Category": category,
+        }
+        if category == "white":
+            headers["X-DeMaison-White-Mode"] = "generated-view"
+            headers.update(cm.headers(*cm.status("review")))
+        return Response(content=output.getvalue(), media_type="image/jpeg", headers=headers)
 
     except HTTPException:
         raise

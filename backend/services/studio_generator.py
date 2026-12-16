@@ -1099,43 +1099,24 @@ def _run_heavy(tag, fn, *args):
 # DEMAISON_DIMENSION_LOCAL_V4_END
 
 
-async def _white_local_response(upload, sku, variation, angle_source, reference_angle, regeneration):
-    from backend.services import local_white_client
-
-    if variation not in white_views.ANGLES:
-        raise HTTPException(422, "White variation must be between 1 and 4")
+async def _white_local_response(upload, sku, variation, regeneration):
     data = await upload.read(20 * 1024 * 1024 + 1)
     if not data or len(data) > 20 * 1024 * 1024:
         raise HTTPException(422, "Reference image is missing or exceeds 20 MB.")
 
-    content = None
-    mode = "local-original"
-    uploaded_view = white_views.has_uploaded_view(variation, angle_source)
-    if uploaded_view:
-        try:
-            content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data)
-            print(f"[MAISON STUDIO] {sku}/white angle {variation} cut-out: {report}", flush=True)
-        except (OSError, ValueError):
-            raise HTTPException(422, "This reference photo could not be opened.") from None
+    try:
+        content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data)
+    except (OSError, ValueError):
+        raise HTTPException(422, "This reference photo could not be opened.") from None
+    print(f"[MAISON STUDIO] {sku}/white angle {variation} cut-out: {report}", flush=True)
 
-    if content is None:
-        mode = "local-3d"
-        try:
-            # The worker receives one photo, and caches its reconstruction across all requested camera views.
-            rendered = await local_white_client.render(data, variation, variation if uploaded_view else reference_angle)
-            content = await asyncio.to_thread(white_views.finish_reconstruction, rendered)
-        except local_white_client.InvalidReference:
-            raise HTTPException(422, cm.PLAIN_BACKGROUND) from None
-        except (local_white_client.RendererUnavailable, OSError, ValueError):
-            await asyncio.to_thread(maison_record, sku, "white", mode, False,
-                                    variation=variation, regeneration=regeneration, provider_calls=[])
-            raise HTTPException(503, cm.WHITE_RENDERER_UNAVAILABLE) from None
-
-    await asyncio.to_thread(maison_record, sku, "white", mode, True,
+    await asyncio.to_thread(maison_record, sku, "white", "local-original", bool(content),
                             variation=variation, regeneration=regeneration, provider_calls=[])
+    if not content:
+        raise HTTPException(422, cm.PLAIN_BACKGROUND)
     headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""),
-               "X-DeMaison-Category": "white", "X-DeMaison-White-Mode": mode}
-    headers.update(cm.headers(*cm.status("ready" if mode == "local-original" else "review")))
+               "X-DeMaison-Category": "white", "X-DeMaison-White-Mode": "local-original"}
+    headers.update(cm.headers(*cm.status("ready")))
     return Response(content=content, media_type="image/jpeg", headers=headers)
 
 
@@ -1146,14 +1127,12 @@ def _review_state(category, multi_verdict, single_dim_status, infographic_check,
         status = multi_verdict.status if multi_verdict is not None else single_dim_status
         return cm.status({"passed": "ready", "failed": "failed"}.get(status, "review"))
     if category == "infographic":
-        if infographic_check == "failed":
-            return cm.status("failed")
-        if product_set is not None and not product_set.confident:
-            return cm.status("review", cm.NOT_VERIFIED)
-        return cm.status("review")                   # a designed image is always reviewed by a person
+        return cm.status("failed" if infographic_check == "failed" else "review")
+    if category == "white":
+        return cm.status("review")
     if category == "lifestyle":
         if product_set is not None and not product_set.confident:
-            return cm.status("review", cm.NOT_VERIFIED)
+            return cm.status("review")
         if qa_header == "accepted" and not qa_warnings:
             return cm.status("ready")
         return cm.status("review")
@@ -1256,7 +1235,7 @@ async def generate(
         except single_dim.DimensionInputError as exc:
             raise HTTPException(422, str(exc))
 
-    # White and Dimension return before looking up any Gemini settings.
+    # Dimensions and supplied White angles return before looking up Gemini settings.
     if category == "dimension":
         return await _local_dimension_response(files, multi_items, single_dim_spec, width, height, depth, unit,
                                                diameter, sku, variation, regeneration)
@@ -1264,7 +1243,8 @@ async def generate(
     if category == "white":
         if variation == 1 and len(files) == 1 and not angle_source.strip():
             angle_source = "primary"
-        return await _white_local_response(files[0], sku, variation, angle_source, reference_angle, regeneration)
+        if white_views.has_uploaded_view(variation, angle_source):
+            return await _white_local_response(files[0], sku, variation, regeneration)
 
     meter = None
     first_reference_bytes = b""
@@ -1285,7 +1265,7 @@ async def generate(
         print("[MAISON STUDIO] image generation credentials are missing", flush=True)
         await asyncio.to_thread(maison_record, sku, category, model, False,
                                 variation=variation, regeneration=regeneration, provider_calls=[])
-        raise HTTPException(503, cm.NOT_CONFIGURED)
+        raise HTTPException(503, cm.GENERATION_FAILED)
 
     from google.genai import types
 
@@ -1796,6 +1776,14 @@ Generate ONE clean dimension image using Gemini.
                 print(f"[MAISON STUDIO] {sku}/closeup: multi-product close-up "
                       f"({closeup_multi.category_of(note, seller_names)})", flush=True)
         # DEMAISON_CLOSEUP_V40_PROMPT_END
+        if category == "white":
+            prompt = white_views.build_white_prompt(
+                variation,
+                product_identity.identity_block(product_set, seller_names, len(files), "photograph"),
+                note,
+                reference_angle=reference_angle,
+            )
+
         # DEMAISON_SINGLE_DIMENSION_V1: ONE authoritative single-product dimension prompt. It REPLACES the
         # stacked historical blocks above, which contradicted each other ("the server will add arrows" vs
         # "draw arrows") and named the axes differently from the values. Still exactly one paid request.
@@ -2120,7 +2108,7 @@ Generate ONE clean dimension image using Gemini.
             # Never overlay another infographic or measurement arrows on the model result.
             # Non-white images should fill square without blurred sidebars.
 
-            canvas = source
+            canvas = white_views.finish_generated(source) if category == "white" else source
             # DEMAISON_UNIVERSAL_INFOGRAPHIC_COMPOSE_V1
             if category == "infographic":
                 from backend.services.infographic_composer import compose_infographic
@@ -2174,6 +2162,8 @@ Generate ONE clean dimension image using Gemini.
         response_headers = {"Cache-Control": "no-store"}
         response_headers["X-DeMaison-SKU"] = quote(str(sku)[:180], safe="")
         response_headers["X-DeMaison-Category"] = str(category)[:60]
+        if category == "white":
+            response_headers["X-DeMaison-White-Mode"] = "generated-view"
         if multi_items is not None:
             response_headers["X-DeMaison-Dimension-Mode"] = "gemini-multi-item"
             response_headers["X-DeMaison-Dimension-Verified"] = multi_verdict.status
@@ -2199,11 +2189,10 @@ Generate ONE clean dimension image using Gemini.
         if qa_header:
             response_headers["X-DeMaison-QA"] = qa_header
         if qa_warnings:
-            # Diagnostic only (not shown by the app; the client sees X-DeMaison-Client-Message).
+            # Keep advisory diagnostics available in logs.
             response_headers["X-DeMaison-QA-Warnings"] = qa_warnings
             print(f"[MAISON STUDIO] {sku}/{category} review notes: {qa_warnings}", flush=True)
-        # DEMAISON_CLIENT_MESSAGES_V5: professional review state. Only an actual FAILED check blocks approval;
-        # a check that was not performed (or an advisory AI review) asks for manual review instead.
+        # Advisory states stay available to the API. Only a failed check blocks approval.
         _state, _message = _review_state(category, multi_verdict, single_dim_status, infographic_check,
                                          product_set, qa_header, closeup_qa_header, qa_warnings)
         response_headers.update(cm.headers(_state, _message))

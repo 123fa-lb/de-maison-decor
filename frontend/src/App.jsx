@@ -28,6 +28,7 @@ function FileThumb({ file }) {
   useEffect(() => { if (!file) return; const u = imageURL(file); setUrl(u); return () => URL.revokeObjectURL(u); }, [file]);
   return url ? <img className="thumb" src={url} alt={file.name} /> : null;
 }
+const IMAGE_GENERATION_FAILED = 'Image generation failed. Please try again.';
 function ErrorText({ value }) { return value ? <div className="error"><AlertCircle size={16} /> {value}</div> : null; }
 
 // Read nested folders dropped from Chrome/Edge File Explorer. The relative path is retained.
@@ -294,27 +295,17 @@ function StudioApp({ onLogout }) {
       form.append('item_names', JSON.stringify(setItems.map(i => i.name))); // DEMAISON_IDENTITY_V5
     }
     const r = await authFetch(`${API}/api/studio/generate`, { method: 'POST', body: form });
-    if (!r.ok) {
-      const detail = await r.json().catch(() => ({}));
-      if ((r.status === 422 || r.status === 503) && type === 'dimension' && p.multiItem && detail.detail && detail.detail.message) throw new Error(`${p.sku} multi-item dimensions: ${detail.detail.message}`);
-      // Seller-correctable 422 (e.g. an invalid dimension value): show the server's message, no credits were used.
-      if (r.status === 503 && type === 'white' && detail.detail === 'Local white-angle rendering is unavailable. Please try again in a moment.') throw new Error(detail.detail);
-      if (r.status === 422 && typeof detail.detail === 'string' && detail.detail) throw new Error(`${p.sku} ${type}: ${detail.detail}`);
-      if (r.status === 422 && detail.detail && detail.detail.message) throw new Error(`${p.sku} ${type}: ${detail.detail.message}`);
-      throw new Error(`${p.sku} ${type}: Image generation could not be completed. Please try again.`);
+    if (!r.ok || !r.headers.get('Content-Type')?.startsWith('image/')) {
+      throw new Error(IMAGE_GENERATION_FAILED);
     }
     const out = await r.blob();
-    // DEMAISON_CLIENT_MESSAGES_V5: ready | review | failed + a professional message (no technical details).
-    const review = r.headers.get('X-DeMaison-Review') || '';
-    const clientMessage = r.headers.get('X-DeMaison-Client-Message') || '';
-    if (review === 'review') out.maisonWarning = clientMessage || 'Manual review recommended. Please check product details and image quality.';
-    const verified = r.headers.get('X-DeMaison-Dimension-Verified'); // dimension: passed | failed | unavailable
+    const verified = r.headers.get('X-DeMaison-Dimension-Verified');
     if (verified) out.maisonVerification = verified;
-    if (review === 'failed') { out.maisonVerification = 'failed'; out.maisonWarning = clientMessage; }
+    if (r.headers.get('X-DeMaison-Review') === 'failed') out.maisonVerification = 'failed';
     const design = r.headers.get('X-DeMaison-Infographic-Design'); // "index;family;variant"
     if (design) out.maisonDesign = design;
     if (r.headers.get('X-DeMaison-History') === 'unavailable') {
-      out.maisonWarning = [out.maisonWarning, 'Could not save to Generated Images. Download this image to keep a copy.'].filter(Boolean).join(' ');
+      out.maisonWarning = 'Could not save to Generated Images. Download this image to keep a copy.';
     }
     return out;
   }
@@ -348,7 +339,7 @@ function StudioApp({ onLogout }) {
             setResults([...made]);
             window.dispatchEvent(new Event('maison-history-updated'));
           } catch (err) {
-            failures.push({ id: crypto.randomUUID(), productId: p.id, sku: p.sku, category, number, error: err.message });
+            failures.push({ id: crypto.randomUUID(), productId: p.id, sku: p.sku, category, number });
             setFailedJobs([...failures]);
             if (err.sessionExpired) return;
           } finally {
@@ -375,8 +366,8 @@ function StudioApp({ onLogout }) {
       setResults(old => [...old, item]);
       setFailedJobs(old => old.filter(failed => failed.id !== job.id));
       window.dispatchEvent(new Event('maison-history-updated'));
-    } catch (err) {
-      setFailedJobs(old => old.map(failed => failed.id === job.id ? { ...failed, error: err.message } : failed));
+    } catch {
+      // Leave the failed image available for another retry.
     } finally {
       setWorking(false);
     }
@@ -396,7 +387,7 @@ function StudioApp({ onLogout }) {
       setTimeout(() => releaseUrl(item.url), 1000);
       window.dispatchEvent(new Event('maison-history-updated'));
     } catch (err) {
-      setError(err.message);
+      if (!err.sessionExpired) setError(IMAGE_GENERATION_FAILED);
     } finally {
       setWorking(false);
     }
@@ -492,17 +483,18 @@ function StudioApp({ onLogout }) {
           {step === 3 && <section className="progress-panel"><div className="pulse"><Sparkles size={30} /></div><h2>{working ? 'Creating your images' : 'Generation finished'}</h2><p>{message}</p><strong>{progress.done} / {progress.total}</strong><progress value={progress.done} max={progress.total || 1} /><small>Keep this tab open until complete.</small>{completed && <button className="primary" onClick={() => setStep(4)}>Review images <ChevronRight size={16} /></button>}</section>}
           {step === 4 && <><div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved / {results.length} created · {failedJobs.length} failed</p></div><div className="review-btns"><button className="secondary" onClick={() => setResults(prev => prev.map(r => ({ ...r, approved: r.verification !== 'failed' })))} disabled={!results.some(r => r.verification !== 'failed')}>Approve all</button><button className="primary" onClick={exportZip} disabled={!approved.length}><Download size={16} /> Download SKU ZIP ({approved.length})</button></div></div>
             <div className="filterline"><button className={categoryFilter === 'all' ? 'chosen' : ''} onClick={() => setCategoryFilter('all')}>All images</button>{CATEGORIES.map(c => <button key={c.key} className={categoryFilter === c.key ? 'chosen' : ''} onClick={() => setCategoryFilter(c.key)}>{c.title}</button>)}</div>
-            <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}{r.design && <span style={{ color: '#c9b48f' }}> · {designLabel(r.design)}</span>}</small>{r.verification === 'failed' && <small style={{ color: '#e5484d', display: 'block', fontWeight: 600 }}>{r.category === 'dimension' ? 'Quality check unsuccessful. Approval unavailable. Please regenerate or correct the measurements.' : 'Quality check unsuccessful. Approval unavailable.'}</small>}{r.warning && r.verification !== 'failed' && <small style={{ color: '#e0b25a', display: 'block' }}>{r.warning}</small>}<div><button className={`approve ${r.approved ? 'approved' : ''}`} disabled={r.verification === 'failed'} title={r.verification === 'failed' ? 'Quality check unsuccessful. Approval unavailable.' : undefined} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title={r.category === 'infographic' ? 'Regenerate with a new design (one image, uses credits)' : 'Regenerate (uses credits)'} onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
+            <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}{r.design && <span style={{ color: '#c9b48f' }}> · {designLabel(r.design)}</span>}</small>{r.verification === 'failed' && <small style={{ color: '#e5484d', display: 'block', fontWeight: 600 }}>{IMAGE_GENERATION_FAILED}</small>}{r.warning && r.verification !== 'failed' && <small style={{ color: '#e0b25a', display: 'block' }}>{r.warning}</small>}<div><button className={`approve ${r.approved ? 'approved' : ''}`} disabled={r.verification === 'failed'} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title={r.category === 'infographic' ? 'Regenerate with a new design' : 'Regenerate image'} onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
             {failedJobs.length > 0 && <section className="panel" aria-label="Images to retry">
               <h3>Images to retry</h3>
+              <ErrorText value={IMAGE_GENERATION_FAILED} />
               {failedJobs.map(job => <div key={job.id} className="bottom-actions">
-                <span><strong>{job.sku} · {job.category.title} #{job.number}</strong><br />{job.error}</span>
+                <strong>{job.sku} · {job.category.title} #{job.number}</strong>
                 <button className="secondary" disabled={working} onClick={() => retryFailed(job)}>Retry image</button>
               </div>)}
             </section>}
             <div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Back to SKU settings</button><button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Export approved images</button></div></>}
           <ErrorText value={error} />
-          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. White views and Dimension images use local processing. Only Lifestyle, Infographic and Close-up use Gemini. Review reconstructed White angles for product accuracy.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
+          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. Uploaded White views and Dimension render locally. New White angles, Lifestyle, Infographic and Close-up use Gemini credits.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
         </>}
       </div>
       <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => setPage('usage')}><BarChart3 size={19} /> Usage</button><button type="button" className={page === 'history' ? 'active' : ''} onClick={() => setPage('history')}><Layers size={19} /> Images</button></nav>
