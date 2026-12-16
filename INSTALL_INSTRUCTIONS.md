@@ -61,3 +61,18 @@ Follow "Pending real-world tests" in `KNOWN_LIMITATIONS.md`.
 1. Add the variables in `RENDER_ENVIRONMENT.md`.
 2. Deploy yourself; nothing was pushed or deployed for you.
 3. Verify memory as described in `MEMORY_ANALYSIS.md` §6.
+
+
+## Studio workflow fixes on the existing deployment
+
+Keep the Render backend and Vercel frontend on the same revision. The backend uses
+the existing `MONGODB_URI` and `MONGODB_DB_NAME` for sign-in, generated images
+and usage. Its MongoDB user needs read/write and index access for that database.
+New images are stored in the `generated_images` GridFS bucket for 30 days.
+Existing disk history is readable while the files are present. Copy any files
+you need to retain before redeploying a Free Render instance.
+
+Use `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) as a secret on Render. Set
+`GEMINI_IMAGE_MODEL` only when using a different image-capable model. Provider
+usage is recorded in `image_usage`. The report displays usage from generation
+responses, and links to AI Studio for the actual prepaid balance.

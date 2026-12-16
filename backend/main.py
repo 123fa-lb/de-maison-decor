@@ -1,4 +1,5 @@
 from io import BytesIO
+from urllib.parse import quote
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -23,7 +24,7 @@ app.add_middleware(
     expose_headers=["X-DeMaison-QA", "X-DeMaison-Dimension-Mode", "X-DeMaison-Pieces",
                     "X-DeMaison-Dimension-Verified", "X-Closeup-QA", "X-Closeup-Mode", "X-DeMaison-Infographic-Theme", "X-DeMaison-Infographic-Design",
                     "X-DeMaison-Infographic-Check", "X-DeMaison-Product-Count", "X-DeMaison-Dimension-Checks",
-                    "X-DeMaison-Review", "X-DeMaison-Client-Message", "X-DeMaison-White-Mode"],
+                    "X-DeMaison-Review", "X-DeMaison-Client-Message", "X-DeMaison-White-Mode", "X-DeMaison-History"],
 )
 
 @app.get("/")
@@ -64,10 +65,10 @@ def generate_white(file: UploadFile = File(...)):
         return StreamingResponse(output, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
     except HTTPException:
         raise
-    except (UnidentifiedImageError, OSError) as exc:
-        raise HTTPException(400, f"Invalid or unreadable image: {exc}")
-    except ValueError as exc:
-        raise HTTPException(422, str(exc))
+    except (UnidentifiedImageError, OSError):
+        raise HTTPException(400, "Invalid or unreadable image")
+    except ValueError:
+        raise HTTPException(422, "This photo could not be prepared. Please try a clear product photo on a plain light background.")
     except Exception as exc:
         print(f"[Maison] White background error: {exc}", flush=True)
         raise HTTPException(500, "Image generation could not be completed. Please try again.")
@@ -122,14 +123,13 @@ async def white_test(file: UploadFile = File(...)):
     except Exception as exc:
         raise HTTPException(
             status_code=422,
-            detail=str(exc)
+            detail="This photo could not be prepared. Please try a clear product photo on a plain light background."
         )
-import os
-import sqlite3
+import logging
 import threading
 from io import BytesIO
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 
 from dotenv import load_dotenv
 from fastapi import File, Form, UploadFile, HTTPException
@@ -138,9 +138,10 @@ from PIL import Image, ImageOps, ImageDraw, ImageFont
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-MAISON_ROOT = Path(__file__).resolve().parents[1]
-MAISON_DB = MAISON_ROOT / "backend" / "maison_usage.db"
-MAISON_LOCK = threading.Lock()
+from backend import usage as image_usage
+from backend.services import client_messages as cm
+from backend.services import gemini_client
+from backend.usage import record as maison_record
 
 MAISON_CATEGORIES = {
     "white": "White Background",
@@ -150,72 +151,16 @@ MAISON_CATEGORIES = {
     "dimension": "Dimension",
 }
 
-def maison_db():
-    with sqlite3.connect(MAISON_DB) as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS usage (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                sku TEXT NOT NULL,
-                category TEXT NOT NULL,
-                model TEXT NOT NULL,
-                success INTEGER NOT NULL,
-                input_tokens INTEGER DEFAULT 0,
-                output_tokens INTEGER DEFAULT 0
-            )
-        """)
-        con.commit()
-
-def maison_record(sku, category, model, success, input_tokens=0, output_tokens=0, variation=1):
-    with MAISON_LOCK:
-        maison_db()
-        with sqlite3.connect(MAISON_DB) as con:
-            cols = {r[1] for r in con.execute("PRAGMA table_info(usage)")}
-            if "variation" not in cols:
-                con.execute("ALTER TABLE usage ADD COLUMN variation INTEGER DEFAULT 1")
-            con.execute(
-                """INSERT INTO usage
-                   (created_at,sku,category,model,success,input_tokens,output_tokens,variation)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (
-                    datetime.now(timezone.utc).isoformat(),
-                    sku, category, model, int(success),
-                    input_tokens, output_tokens, variation
-                )
-            )
-            con.commit()
-
 @app.get("/api/maison/usage")
 def maison_usage():
-    maison_db()
-    with sqlite3.connect(MAISON_DB) as con:
-        row = con.execute("""
-            SELECT
-                COUNT(*),
-                COALESCE(SUM(success),0),
-                COALESCE(SUM(input_tokens),0),
-                COALESCE(SUM(output_tokens),0)
-            FROM usage
-        """).fetchone()
-
-        categories = con.execute("""
-            SELECT category, COUNT(*)
-            FROM usage
-            WHERE success=1
-            GROUP BY category
-        """).fetchall()
-
     return {
-        "configured": bool(os.getenv("GEMINI_API_KEY")),
-        "model": os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image"),
-        "requests": row[0],
-        "successful": row[1],
-        "input_tokens": row[2],
-        "output_tokens": row[3],
-        "categories": dict(categories),
+        **image_usage.totals(),
+        "configured": bool(gemini_client.configured_key()),
+        "model": gemini_client.image_model(),
         "balance_inr": None,
-        "balance_note": "Live prepaid balance is not available from this endpoint."
+        "balance_note": "View your current balance in Google AI Studio Billing.",
     }
+
 
 def maison_prompt(category, sku, note, width, height, depth, unit, variation):
     preserve = """
@@ -337,20 +282,16 @@ def maison_generate(
     unit: str = Form("cm"),
     variation: int = Form(1)
 ):
-    from google import genai
     from google.genai import types
 
     if category not in MAISON_CATEGORIES:
         raise HTTPException(400, "Unsupported image category")
 
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
+    key = gemini_client.configured_key()
+    model = gemini_client.image_model()
 
     if not key:
-        raise HTTPException(
-            503,
-            "GEMINI_API_KEY missing from D:\\DE-MAISON\\.env"
-        )
+        raise HTTPException(503, cm.NOT_CONFIGURED)
 
     data = file.file.read(20 * 1024 * 1024 + 1)
 
@@ -367,7 +308,7 @@ def maison_generate(
         source_buffer = BytesIO()
         reference.save(source_buffer, "JPEG", quality=94)
 
-        client = genai.Client(api_key=key)
+        client = gemini_client.connect(key)
 
         prompt = maison_prompt(
             category, sku, note,
@@ -434,30 +375,29 @@ def maison_generate(
         input_tokens = int(
             getattr(usage, "prompt_token_count", 0) or 0
         )
-        output_tokens = int(
-            getattr(usage, "candidates_token_count", 0) or 0
-        )
+        output_tokens = int(gemini_client.output_token_count(usage) or 0)
 
         maison_record(
             sku, category, model, True,
-            input_tokens, output_tokens
+            input_tokens, output_tokens, variation=variation
         )
 
         return Response(
             content=output.getvalue(),
             media_type="image/jpeg",
-            headers={"Cache-Control": "no-store"}
+            headers={
+                "Cache-Control": "no-store", "X-DeMaison-SKU": quote(sku[:180], safe=""),
+                "X-DeMaison-Category": category,
+            }
         )
 
     except HTTPException:
         raise
     except Exception as exc:
-        maison_record(sku, category, model, False)
-        print(f"[MAISON GEMINI] {category}/{sku}: {exc}", flush=True)
-        raise HTTPException(
-            502,
-            f"Gemini generation failed: {str(exc)[:350]}"
-        )
+        maison_record(sku, category, model, False, variation=variation)
+        print(f"[MAISON GEMINI] {category}: {gemini_client.error_summary(exc)}", flush=True)
+        raise HTTPException(502, cm.GENERATION_FAILED) from None
+
 
 from backend.services.studio_generator import router as studio_router
 app.include_router(studio_router)
@@ -466,74 +406,48 @@ app.include_router(studio_router)
 
 # DE MAISON DECOR: date-wise per-image usage report (no provider credentials exposed).
 from fastapi import Query
-from datetime import timezone, timedelta
 
-
-# DEMAISON_SAFE_COSTS_V1: advisory model pricing, never a wallet deduction.
-# Published paid-tier standard pricing; may differ from actual billed amounts,
-# taxes, FX conversion, discounts, retries, output text and billing adjustments.
-# Only estimate the explicitly supported model. Unknown models remain unpriced.
-def maison_estimate_cost_usd(model, input_tokens, success):
-    if not success or model != "gemini-2.5-flash-image":
-        return None
-    if input_tokens is None or int(input_tokens) <= 0:
-        return None
-    return round(0.039 + int(input_tokens) * 0.30 / 1_000_000, 6)
 
 @app.get("/api/maison/report")
 def maison_report_v2(date: str = Query(default=""), days: int = Query(default=7, ge=1, le=365)):
-    from datetime import datetime, timedelta
-    import sqlite3
     tz = timezone(timedelta(hours=5, minutes=30))
-    today = datetime.now(tz).date()
-    if date:
-        try:
-            end = datetime.strptime(date, "%Y-%m-%d").date()
-        except ValueError:
-            raise HTTPException(400, "Use YYYY-MM-DD date format")
-    else:
-        end = today
-    start = end - timedelta(days=days - 1)
-    maison_db()
-    with sqlite3.connect(MAISON_DB) as con:
-        con.row_factory = sqlite3.Row
-        cols = {row[1] for row in con.execute("PRAGMA table_info(usage)")}
-        if "variation" not in cols:
-            con.execute("ALTER TABLE usage ADD COLUMN variation INTEGER DEFAULT 1")
-            con.commit()
-        rows = [dict(r) for r in con.execute(
-            "SELECT id,created_at,sku,category,model,success,input_tokens,output_tokens,variation FROM usage ORDER BY id DESC"
-        )]
+    try:
+        end = datetime.strptime(date, "%Y-%m-%d").date() if date else datetime.now(tz).date()
+        start = end - timedelta(days=days - 1)
+        start_utc = datetime.combine(start, time.min, tz).astimezone(timezone.utc).isoformat()
+        end_utc = datetime.combine(end + timedelta(days=1), time.min, tz).astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "Use a valid YYYY-MM-DD date") from None
+
     records = []
-    for row in rows:
+    for row in image_usage.rows_between(start_utc, end_utc):
         try:
-            dt = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
-            local = dt.astimezone(tz)
+            local = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).astimezone(tz)
         except (ValueError, TypeError):
             continue
-        if start <= local.date() <= end:
-            records.append({
-                "id": row["id"], "date": local.date().isoformat(),
-                "time": local.strftime("%I:%M %p"), "sku": row["sku"],
-                "category": row["category"], "success": bool(row["success"]),
-                "input_tokens": row["input_tokens"], "output_tokens": row["output_tokens"],
-                "variation": row["variation"] or 1,
-                "cost_inr": None,
-                "estimated_cost_usd": maison_estimate_cost_usd(row["model"], row["input_tokens"], row["success"]),
-                "cost_status": "Estimated using published standard rate; not billed amount" if maison_estimate_cost_usd(row["model"], row["input_tokens"], row["success"]) is not None else "Estimate unavailable for this model or request"
-            })
+        estimate = image_usage.estimate_usd(row)
+        provider_calls = row.get("provider_calls")
+        records.append({
+            "id": str(row["_id"]), "created_at": row["created_at"], "date": local.date().isoformat(),
+            "time": local.strftime("%I:%M %p"), "sku": row["sku"], "category": row["category"],
+            "model": row["model"], "success": bool(row["success"]), "input_tokens": row.get("input_tokens"),
+            "output_tokens": row.get("output_tokens"), "variation": row.get("variation") or 1,
+            "regeneration": bool(row.get("regeneration")),
+            "provider_requests": len(provider_calls) if provider_calls is not None else None,
+            "cost_inr": None, "estimated_cost_usd": estimate,
+            "cost_status": "Local processing" if row["model"].startswith("local-") else (
+                "Estimated from usage and standard pricing" if estimate is not None else "Estimate unavailable"
+            ),
+        })
     total = len(records)
-    retries = sum(r["variation"] > 1 for r in records)
+    retries = sum(row["regeneration"] for row in records)
     return {
         "start_date": start.isoformat(), "end_date": end.isoformat(),
-        "requests": total, "successful": sum(r["success"] for r in records),
-        "regenerations": retries,
-        "regeneration_rate": round(retries / total * 100, 1) if total else 0,
-        "input_tokens": sum(r["input_tokens"] or 0 for r in records),
-        "output_tokens": sum(r["output_tokens"] or 0 for r in records),
-        "verified_balance_inr": None,
-        "balance_status": "Provider does not expose prepaid wallet balance through generation API",
-        "records": records,
+        "requests": total, "successful": sum(row["success"] for row in records),
+        "regenerations": retries, "regeneration_rate": round(retries / total * 100, 1) if total else 0,
+        "input_tokens": sum(row["input_tokens"] or 0 for row in records),
+        "output_tokens": sum(row["output_tokens"] or 0 for row in records),
+        "verified_balance_inr": None, "records": records,
     }
 
 
@@ -544,6 +458,15 @@ app.middleware("http")(archive_generated_image)
 start_history_cleanup()
 
 
+def initialize_indexes():
+    try:
+        db = database()
+        db.sessions.create_index("expires_at", expireAfterSeconds=0)
+        db.image_usage.create_index("created_at")
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Database indexes could not be initialized (%s)", type(exc).__name__)
+
+
 @app.on_event("startup")
-def initialize_auth_indexes():
-    database().sessions.create_index('expires_at', expireAfterSeconds=0)
+def start_index_setup():
+    threading.Thread(target=initialize_indexes, daemon=True, name="maison-index-setup").start()

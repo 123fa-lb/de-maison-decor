@@ -108,9 +108,11 @@ V13_PHOTO_PROMPT = '\nDE MAISON V13 COMMERCIAL PRODUCT PHOTOGRAPHY QUALITY CONTR
 
 # DEMAISON_IMAGE_SAFETY_V1
 
+import asyncio
 import os
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException
@@ -136,6 +138,8 @@ from backend.services import product_count
 from backend.services import dimension_local
 from backend.services import memory_guard
 from backend.services import client_messages as cm
+from backend.services import gemini_client
+from backend.usage import record as maison_record
 from backend.services import product_identity
 from backend.services import closeup_multi
 from backend.services import white_views
@@ -158,18 +162,39 @@ class _UsageMeter:
         self._client = client
         self.input_tokens = 0
         self.output_tokens = 0
-        self.requests = 0
+        self.calls = []
         self.models = self
 
     def generate_content(self, *args, **kwargs):
-        self.requests += 1
+        call = {
+            "model": kwargs.get("model", ""), "input_tokens": None, "output_tokens": None,
+            "thinking_tokens": 0, "text_output_tokens": None, "images": 0,
+        }
+        self.calls.append(call)
         response = self._client.models.generate_content(*args, **kwargs)
         meta = getattr(response, "usage_metadata", None)
-        try:
-            self.input_tokens += int(getattr(meta, "prompt_token_count", 0) or 0)
-            self.output_tokens += int(getattr(meta, "candidates_token_count", 0) or 0)
-        except (TypeError, ValueError):
-            pass
+        if meta is not None:
+            call["input_tokens"] = getattr(meta, "prompt_token_count", None)
+            call["output_tokens"] = gemini_client.output_token_count(meta)
+            call["thinking_tokens"] = getattr(meta, "thoughts_token_count", None) or 0
+            self.input_tokens += call["input_tokens"] or 0
+            self.output_tokens += call["output_tokens"] or 0
+        has_text = False
+        for candidate in getattr(response, "candidates", None) or []:
+            for part in (candidate.content.parts if candidate.content else []) or []:
+                has_text = has_text or bool(getattr(part, "text", None))
+                inline = getattr(part, "inline_data", None)
+                if inline and (inline.mime_type or "").startswith("image/") and inline.data:
+                    call["images"] += 1
+        details = getattr(meta, "response_tokens_details", None) or getattr(meta, "candidates_tokens_details", None)
+        if details:
+            call["text_output_tokens"] = sum(
+                detail.token_count or 0 for detail in details if getattr(detail.modality, "value", detail.modality) == "TEXT"
+            )
+        elif not call["images"]:
+            call["text_output_tokens"] = call["output_tokens"]
+        elif not has_text and call["output_tokens"] is not None:
+            call["text_output_tokens"] = 0
         return response
 
     def __getattr__(self, name):
@@ -957,8 +982,6 @@ def verified_dimension_image(image, width, height, depth, unit):
 # /generate request carries a non-empty `items_json` form field AND category == "dimension".
 # It is fully local (no Gemini call, no API key needed). Every validation problem is a clear 422.
 async def _multi_item_dimension_response(upload, items_json, sku, variation):
-    import asyncio
-    from backend.main import maison_record
     from backend.services import multi_item_dimensions as mid
 
     model_label = "local-multi-item-dimensions"
@@ -973,12 +996,12 @@ async def _multi_item_dimension_response(upload, items_json, sku, variation):
         print(f"[MAISON STUDIO] {sku}/dimension (multi-item preview): low-memory cut-out unavailable: {exc}", flush=True)
         raise HTTPException(422, detail={"code": "plain_background_required", "message": cm.PLAIN_BACKGROUND})
     except Exception as exc:
-        maison_record(sku, "dimension", model_label, False, variation=variation)
+        await asyncio.to_thread(maison_record, sku, "dimension", model_label, False, variation=variation, provider_calls=[])
         print(f"[MAISON STUDIO] {sku}/dimension (multi-item): {exc}", flush=True)
         raise HTTPException(500, detail={"code": "generation_failed", "message": cm.GENERATION_FAILED})
     if not result.preview:
-        maison_record(sku, "dimension", model_label, True, 0, 0, variation=variation)
-    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": str(sku)[:180], "X-DeMaison-Category": "dimension"}
+        await asyncio.to_thread(maison_record, sku, "dimension", model_label, True, variation=variation, provider_calls=[])
+    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""), "X-DeMaison-Category": "dimension"}
     headers.update(result.headers)
     return Response(content=result.content, media_type=result.media_type, headers=headers)
 # DEMAISON_MULTI_ITEM_DIMENSIONS_V1_END
@@ -996,25 +1019,26 @@ def _dimension_spec_with_diameter(spec, diameter, unit):
 
 def _gemini_white_preparation(data, sku):
     """ONE Gemini request: the same product on plain white, no text. Only used when no local cut-out works."""
-    from google import genai
     from google.genai import types
-    key = os.getenv("GEMINI_API_KEY", "").strip()
+    key = gemini_client.configured_key()
     if not key:
-        raise HTTPException(503, "The product could not be separated from its background locally and the Gemini "
-                                 "API key is not configured. Use a photo on a plain light background.")
-    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
-    meter = _UsageMeter(genai.Client(api_key=key))
+        raise HTTPException(422, cm.PLAIN_BACKGROUND)
+    model = gemini_client.image_model()
+    meter = _UsageMeter(gemini_client.connect(key))
     image = dimension_local.open_image(data, 1600)
     buf = BytesIO()
     image.save(buf, "JPEG", quality=92)
     prompt = ("Return this exact product photograph with the background replaced by pure white (#FFFFFF). Keep the "
               "product completely unchanged: same position, size, angle, shape, colours, materials and details. "
               "Remove every other object. Add NO text, numbers, lines, arrows, shadows-as-objects, props or borders.")
-    response = meter.models.generate_content(
-        model=model,
-        contents=[types.Content(role="user", parts=[types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
-                                                    types.Part.from_text(text=prompt)])],
-        config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]))
+    try:
+        response = meter.models.generate_content(
+            model=model,
+            contents=[types.Content(role="user", parts=[types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
+                                                        types.Part.from_text(text=prompt)])],
+            config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]))
+    finally:
+        meter.close()
     for cand in response.candidates or []:
         for part in (cand.content.parts if cand.content else []) or []:
             inline = getattr(part, "inline_data", None)
@@ -1024,14 +1048,13 @@ def _gemini_white_preparation(data, sku):
 
 
 async def _local_dimension_response(files, multi_items, single_spec, width, height, depth, unit, diameter, sku,
-                                    variation):
-    import asyncio
-    from backend.main import maison_record
+                                    variation, regeneration):
     label = "local-dimension-renderer"
     data = await files[0].read(20 * 1024 * 1024 + 1)
     if not data or len(data) > 20 * 1024 * 1024:
         raise HTTPException(422, "Reference image is missing or exceeds 20 MB.")
     tokens = (0, 0)
+    meter = None
     mode = "local-single"
     try:
         if multi_items is not None:
@@ -1075,14 +1098,16 @@ async def _local_dimension_response(files, multi_items, single_spec, width, heig
     except HTTPException:
         raise
     except Exception as exc:
-        maison_record(sku, "dimension", label, False, *tokens, variation=variation)
+        await asyncio.to_thread(maison_record, sku, "dimension", label, False, *tokens,
+                                variation=variation, regeneration=regeneration, provider_calls=meter.calls if meter else [])
         print(f"[MAISON STUDIO] {sku}/dimension (local renderer): {type(exc).__name__}: {exc}", flush=True)
         raise HTTPException(500, cm.GENERATION_FAILED)
     print(f"[MAISON STUDIO] {sku}/dimension local render: {result.audit.status} issues={result.audit.issues} "
           f"metrics={result.audit.metrics} method={result.method} font={dimension_local.dr.label_text.diagnostics()}",
           flush=True)
-    maison_record(sku, "dimension", label, result.audit.passed, *tokens, variation=variation)
-    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": str(sku)[:180], "X-DeMaison-Category": "dimension",
+    await asyncio.to_thread(maison_record, sku, "dimension", label, result.audit.passed, *tokens,
+                            variation=variation, regeneration=regeneration, provider_calls=meter.calls if meter else [])
+    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""), "X-DeMaison-Category": "dimension",
                "X-DeMaison-Dimension-Mode": mode}
     headers.update(result.headers())
     # DEMAISON_CLIENT_MESSAGES_V5: technical audit details stay in the log above; the client gets a clear status.
@@ -1116,9 +1141,7 @@ def _run_heavy(tag, fn, *args):
 
 
 # DEMAISON_WHITE_VIEWS_V5: the uploaded photo already shows the requested angle -> local white image, no credits.
-async def _white_local_response(data, sku, variation, angle_source):
-    import asyncio
-    from backend.main import maison_record
+async def _white_local_response(data, sku, variation, angle_source, regeneration):
     try:
         content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data)
     except Exception as exc:
@@ -1127,8 +1150,9 @@ async def _white_local_response(data, sku, variation, angle_source):
           f"{'used' if content else 'not reliable - using the paid view'} {report}", flush=True)
     if not content:
         return None
-    maison_record(sku, "white", "local-white-background", True, 0, 0, variation=variation)
-    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": str(sku)[:180], "X-DeMaison-Category": "white",
+    await asyncio.to_thread(maison_record, sku, "white", "local-white-background", True,
+                            variation=variation, regeneration=regeneration, provider_calls=[])
+    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""), "X-DeMaison-Category": "white",
                "X-DeMaison-White-Mode": "local-original"}
     headers.update(cm.headers(*cm.status("ready")))
     memory_guard.release()
@@ -1183,6 +1207,7 @@ async def generate(
     depth: str = Form(""),
     unit: str = Form("cm"),
     variation: int = Form(1),
+    regeneration: bool = Form(False),
     items_json: str = Form(""),
     infographic_theme: str = Form(""),
     # DEMAISON_INFOGRAPHIC_DESIGNS_V3: 0 = first design of the chosen family; the frontend sends the next number
@@ -1200,10 +1225,6 @@ async def generate(
     infographic_text: str = Form(""),
 
 ):
-
-    from google import genai
-    from google.genai import types
-    from backend.main import maison_record
 
     # V11.2: one product photo accepted; camera angles synthesized as needed.
 
@@ -1264,13 +1285,13 @@ async def generate(
     # request unless a single product cannot be cut out locally (then ONE white-background preparation request).
     if category == "dimension" and dimension_local.local_enabled():
         return await _local_dimension_response(files, multi_items, single_dim_spec, width, height, depth, unit,
-                                               diameter, sku, variation)
+                                               diameter, sku, variation, regeneration)
 
     # DEMAISON_WHITE_VIEWS_V5: hybrid white background - the uploaded photo already is this angle.
     if category == "white" and files and white_views.local_allowed(variation, angle_source):
         _wdata = await files[0].read(20 * 1024 * 1024 + 1)
         if _wdata and len(_wdata) <= 20 * 1024 * 1024:
-            _local = await _white_local_response(_wdata, sku, variation, angle_source)
+            _local = await _white_local_response(_wdata, sku, variation, angle_source, regeneration)
             if _local is not None:
                 return _local
         _seek = getattr(files[0], "seek", None)
@@ -1285,21 +1306,24 @@ async def generate(
     multi_local = None
     multi_restored = False
     infographic_check = None
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
+    key = gemini_client.configured_key()
+    model = gemini_client.image_model()
     if multi_items is not None:
         # Optional: route ONLY multi-item dimension images to another model on the same Gemini key.
         model = os.getenv("GEMINI_MULTI_DIMENSION_IMAGE_MODEL", "").strip() or model
 
     if not key:
 
-        print("[MAISON STUDIO] GEMINI_API_KEY is not configured", flush=True)
+        print("[MAISON STUDIO] image generation credentials are missing", flush=True)
+        await asyncio.to_thread(maison_record, sku, category, model, False,
+                                variation=variation, regeneration=regeneration, provider_calls=[])
         raise HTTPException(503, cm.NOT_CONFIGURED)
+
+    from google.genai import types
 
     try:
 
         parts = []
-        closeup_refs = []  # V41: full-resolution copies, Close-up only
 
         for file_index, file in enumerate(files):
 
@@ -1316,7 +1340,6 @@ async def generate(
             # Multi-item dimension: FREE local preflight on the first photo, always, before any paid call.
             # Wrong piece count, unclear order or an impossible length/width entry are HTTP 422 here.
             if multi_items is not None and file_index == 0 and os.getenv("DEMAISON_MULTI_DIM_LOCAL_PREFLIGHT", "1").strip() != "0":
-                import asyncio
                 try:
                     multi_layout = await asyncio.to_thread(mig.preflight, data, multi_items, mid)
                 except mid.MultiItemError as exc:
@@ -1338,11 +1361,7 @@ async def generate(
 
                 # DEMAISON_MEMORY_V5: very large JPEGs are decoded directly at a reduced scale (never full 24 MP).
                 image = ImageOps.exif_transpose(memory_guard.draft(
-                    source, 3000 if category == "closeup" else 1600, always=True)).convert("RGB")
-                if category == "closeup":
-                    hi_res = image.copy()
-                    hi_res.thumbnail((3000, 3000))
-                    closeup_refs.append(hi_res)
+                    source, 1600, always=True)).convert("RGB")
                 image.thumbnail((1600, 1600))
 
                 buffer = BytesIO()
@@ -1376,7 +1395,6 @@ async def generate(
         # DEMAISON_PRODUCT_COUNT_V1: FREE local count of the products in the first reference photo, so a set is
         # shown completely (Infographic, Lifestyle). Uncertain counts are flagged, never guessed.
         if category in ("infographic", "lifestyle", "closeup", "white") and os.getenv("DEMAISON_PRODUCT_COUNT", "1").strip() != "0":
-            import asyncio
             product_set = await asyncio.to_thread(_count_products, first_reference_bytes, note, set_count)
             print(f"[MAISON STUDIO] {sku}/{category} product count: {product_set.count} "
                   f"confident={product_set.confident} ({product_set.reason})", flush=True)
@@ -1831,7 +1849,7 @@ Generate ONE clean dimension image using Gemini.
             prompt = mig.build_prompt(multi_items, positions=multi_positions, note=note, layout=multi_layout)
         parts.append(types.Part.from_text(text=prompt))
 
-        meter = _UsageMeter(genai.Client(api_key=key))
+        meter = _UsageMeter(gemini_client.connect(key))
         client = meter
 
         # Multi-item dimension, OPTIONAL (DEMAISON_MULTI_DIM_AI_PREFLIGHT=1): one small text-only request that
@@ -1840,7 +1858,8 @@ Generate ONE clean dimension image using Gemini.
             _pre_model = os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip()
             _pre_issues, multi_pre_usage = mig.check_mapping(client, types, _pre_model, multi_refs[0], multi_items, multi_layout)
             if _pre_issues:
-                maison_record(sku, category, _pre_model, False, *_meter_tokens(meter), variation=variation)
+                await asyncio.to_thread(maison_record, sku, category, _pre_model, False, *_meter_tokens(meter),
+                                        variation=variation, regeneration=regeneration, provider_calls=meter.calls)
                 raise HTTPException(422, detail={"code": "item_mapping_mismatch", "message":
                     "; ".join(_pre_issues)[:300] + ". Check the item order or Piece # and try again. No image credits were used."})
 
@@ -1857,12 +1876,22 @@ Generate ONE clean dimension image using Gemini.
                 model = closeup_model_override
         if category == "closeup" and not closeup_is_multi and os.getenv("DEMAISON_CLOSEUP_ANALYSIS", "1").strip() != "0":
             try:
-                analysis = analyze_feature(
+                analysis = await asyncio.to_thread(analyze_feature,
                     client, types, list(parts[:-1]),
                     os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(), note,
                 )
                 if analysis:
-                    crop_img, crop_info = feature_crop(closeup_refs, analysis)
+                    # Decode the high-resolution copy of only the reference chosen by the analysis.
+                    source_index = min(analysis["image_index"], len(files) - 1)
+                    upload = files[source_index]
+                    await upload.seek(0)
+                    reference_bytes = await upload.read(20 * 1024 * 1024 + 1)
+                    with Image.open(BytesIO(reference_bytes)) as source:
+                        full_ref = ImageOps.exif_transpose(memory_guard.draft(source, 3000, always=True)).convert("RGB")
+                    full_ref.thumbnail((3000, 3000))
+                    crop_img, crop_info = feature_crop([full_ref], {**analysis, "image_index": 0})
+                    if crop_img is not None:
+                        crop_info["source_image"] = source_index
                     if crop_img is not None:
                         crop_buf = BytesIO()
                         crop_img.save(crop_buf, "JPEG", quality=95)
@@ -1877,9 +1906,8 @@ Generate ONE clean dimension image using Gemini.
                             closeup_mode = "crop-only"
                     else:
                         closeup_mode = "analysis"
-                    ref_for_qa = crop_img if crop_img is not None else (
-                        closeup_refs[min(analysis["image_index"], len(closeup_refs) - 1)] if closeup_refs else None)
-                    closeup_qa_ctx = (analysis, ref_for_qa)
+                    closeup_qa_ctx = (analysis, crop_img if crop_img is not None else full_ref)
+                    del full_ref, reference_bytes
                     print(f"[MAISON STUDIO] {sku}/closeup feature={analysis['feature_name']!r} mode={closeup_mode} crop={crop_info}", flush=True)
                     parts[-1] = types.Part.from_text(
                         text=build_closeup_prompt(
@@ -1889,7 +1917,7 @@ Generate ONE clean dimension image using Gemini.
                         )
                     )
             except Exception as ana_exc:
-                print(f"[MAISON STUDIO] {sku}/closeup analysis skipped: {ana_exc}", flush=True)
+                print(f"[MAISON STUDIO] closeup analysis skipped: {gemini_client.error_summary(ana_exc)}", flush=True)
         # DEMAISON_CLOSEUP_V41_ANALYSIS_END
         # DEMAISON_FIX_V4_LIFESTYLE_START
         # Lifestyle: ONE authoritative prompt with explicit real-world scale (seller dimensions
@@ -1900,7 +1928,7 @@ Generate ONE clean dimension image using Gemini.
         if category == "lifestyle":
             lifestyle_ref_parts = list(parts[:-1])
             try:
-                lifestyle_ctx = plan_lifestyle_scale(
+                lifestyle_ctx = await asyncio.to_thread(plan_lifestyle_scale,
                     client, types, lifestyle_ref_parts,
                     os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
                     width, height, depth, unit, note,
@@ -1909,7 +1937,7 @@ Generate ONE clean dimension image using Gemini.
                                                 identity=product_identity.identity_block(
                                                     product_set, seller_names, len(files), "photograph"))
             except Exception as ls_exc:
-                print(f"[MAISON STUDIO] {sku}/lifestyle scale planning failed: {ls_exc}", flush=True)
+                print(f"[MAISON STUDIO] lifestyle plan fallback: {gemini_client.error_summary(ls_exc)}", flush=True)
                 prompt = build_lifestyle_prompt(note, None, parse_dimensions_cm(width, height, depth, unit),
                                                 identity=product_identity.identity_block(
                                                     product_set, seller_names, len(files), "photograph"))
@@ -1988,7 +2016,7 @@ Generate ONE clean dimension image using Gemini.
             ]
             parts.append(types.Part.from_text(text=prompt))
 
-        response = client.models.generate_content(
+        response = await asyncio.to_thread(client.models.generate_content,
 
             model=model,
 
@@ -2040,7 +2068,6 @@ Generate ONE clean dimension image using Gemini.
             # (count, shapes, every length line's coverage, labels), then the ORIGINAL product pixels are
             # restored when the result is well aligned. No drawing; no extra Gemini request.
             if multi_layout is not None and getattr(multi_layout, "canvas", None) is not None:
-                import asyncio
                 multi_local = await asyncio.to_thread(mcanvas.validate_output, multi_layout.canvas, result_bytes, multi_items)
                 print(f"[MAISON STUDIO] {sku}/dimension local checks: {multi_local.status} issues={multi_local.issues} "
                       f"warnings={multi_local.warnings} metrics={multi_local.metrics}", flush=True)
@@ -2065,7 +2092,8 @@ Generate ONE clean dimension image using Gemini.
                                                 "; ".join(getattr(multi_layout, "advisories", []) or [])) if w)[:240]
             qa_extra_usage = (multi_verdict.usage[0] + multi_pre_usage[0], multi_verdict.usage[1] + multi_pre_usage[1])
             if multi_verdict.status == "failed" and os.getenv("DEMAISON_MULTI_DIM_WITHHOLD_FAILED", "0").strip() == "1":
-                maison_record(sku, category, model, False, *_meter_tokens(meter), variation=variation)
+                await asyncio.to_thread(maison_record, sku, category, model, False, *_meter_tokens(meter),
+                                        variation=variation, regeneration=regeneration, provider_calls=meter.calls)
                 raise HTTPException(422, detail={"code": "dimension_verification_failed", "message":
                     "The generated image did not pass measurement verification: " + (qa_warnings or "unconfirmed")[:240]})
         single_dim_status = None
@@ -2083,7 +2111,7 @@ Generate ONE clean dimension image using Gemini.
         if category == "infographic" and os.getenv("DEMAISON_INFOGRAPHIC_VERIFY", "0").strip() == "1":
             # OPTIONAL (off by default): ONE blind text-only count/arrow check. Never regenerates.
             try:
-                _iv = client.models.generate_content(
+                _iv = await asyncio.to_thread(client.models.generate_content,
                     model=os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
                     contents=[types.Content(role="user", parts=[
                         parts[0], types.Part.from_bytes(data=result_bytes, mime_type="image/png" if result_bytes[:4] == b"\x89PNG" else "image/jpeg"),
@@ -2107,7 +2135,7 @@ Generate ONE clean dimension image using Gemini.
                 _verify = lambda im: verify_closeup_result(
                     client, types, _qa_model, closeup_qa_ctx[1], im, closeup_qa_ctx[0])
             if _verify is not None:
-                result_bytes, response, _qa_report, qa_extra_usage = run_quality_gate(
+                result_bytes, response, _qa_report, qa_extra_usage = await asyncio.to_thread(run_quality_gate,
                     f"{sku}/{category}", client, types, model, config, parts,
                     result_bytes, response, _verify,
                 )
@@ -2163,9 +2191,7 @@ Generate ONE clean dimension image using Gemini.
             output = BytesIO()
             canvas.save(output, "JPEG", quality=95, subsampling=0)
 
-        usage = getattr(response, "usage_metadata", None)
-
-        maison_record(
+        await asyncio.to_thread(maison_record,
 
             sku,
 
@@ -2179,12 +2205,12 @@ Generate ONE clean dimension image using Gemini.
             # DEMAISON_USAGE_METER_V1: every request of this generation (image, analysis, review, retry)
             *_meter_tokens(meter),
 
-            variation=variation,
+            variation=variation, regeneration=regeneration, provider_calls=meter.calls,
 
         )
 
         response_headers = {"Cache-Control": "no-store"}
-        response_headers["X-DeMaison-SKU"] = str(sku)[:180]
+        response_headers["X-DeMaison-SKU"] = quote(str(sku)[:180], safe="")
         response_headers["X-DeMaison-Category"] = str(category)[:60]
         if multi_items is not None:
             response_headers["X-DeMaison-Dimension-Mode"] = "gemini-multi-item"
@@ -2241,13 +2267,17 @@ Generate ONE clean dimension image using Gemini.
             raise HTTPException(422, detail={"code": exc.code, "message": str(exc)})
 
         # DEMAISON_USAGE_METER_V1: tokens already spent before the failure (analysis, mapping check ...) are kept.
-        maison_record(sku, category, model, False, *_meter_tokens(meter), variation=variation)
-        print(f"[MAISON STUDIO] {sku}/{category}: {type(exc).__name__}: {exc}", flush=True)
+        await asyncio.to_thread(maison_record, sku, category, model, False, *_meter_tokens(meter),
+                                variation=variation, regeneration=regeneration, provider_calls=meter.calls if meter else None)
+        print(f"[MAISON STUDIO] {category}: {gemini_client.error_summary(exc)}", flush=True)
         if isinstance(exc, HTTPException) and exc.status_code < 500:
             raise
         memory_guard.release()
         # DEMAISON_CLIENT_MESSAGES_V5: technical details are in the log line above, never shown to the client.
-        raise HTTPException(502, cm.GENERATION_FAILED)
+        raise HTTPException(502, cm.GENERATION_FAILED) from None
+    finally:
+        if meter is not None:
+            meter.close()
 
 # DEMAISON_CLIENT_FINAL_V10: No Gemini calls for dimension/infographic composition.
 
@@ -2309,7 +2339,7 @@ async def compose_local(
         buf = BytesIO()
         canvas.save(buf, format="JPEG", quality=95, subsampling=0)
 
-        return Response(content=buf.getvalue(), media_type="image/jpeg", headers={"Cache-Control":"no-store", "X-DeMaison-SKU": str(sku)[:180], "X-DeMaison-Category": str(category)[:60]})
+        return Response(content=buf.getvalue(), media_type="image/jpeg", headers={"Cache-Control":"no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""), "X-DeMaison-Category": str(category)[:60]})
 
     except (ValueError, OSError) as exc:
 

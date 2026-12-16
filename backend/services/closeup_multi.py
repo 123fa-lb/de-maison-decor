@@ -66,29 +66,33 @@ def is_multi(count_result=None, item_names=None, set_count=0):
 
 
 def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_refs=1, category=None):
-    from backend.services.product_identity import identity_block
+    from backend.services.product_identity import parse_item_names, references_rule
+    names = parse_item_names(item_names)
     cat = category or category_of(note, item_names)
     sections = [
         "You are a professional product photographer shooting ONE premium, photorealistic, square 1:1 CLOSE-UP "
         "photograph of a SET of real products. The attached photographs are the only source of truth for every piece.",
         "WHAT THIS IMAGE IS\n- A combined close-up of SEVERAL ORIGINAL PIECES of the set together - NOT a zoom into one "
         "single product and NOT a full catalogue shot of the whole set.\n- " + ARRANGE[cat] + "\n- The camera is close: "
-        "the important portions fill the frame - " + FOCUS[cat] + ".\n- Intentional partial cropping at the image edges "
-        "is welcome (for example handles running out of the frame); the distinctive parts stay inside the frame and sharp.",
+        "the important portions fill the frame - " + FOCUS[cat] + ".\n- Frame tightly enough that at least one piece "
+        "extends beyond the frame. Keep each featured detail sharp and fully visible. Use the reference set to choose "
+        "the pieces for this composition; open space around every complete piece would be a catalogue shot.",
         "PHOTOGRAPHY\n- Clean pure white or very light neutral seamless background, soft professional studio light, a "
         "gentle natural shadow, shallow but sufficient depth of field so the key details are crisp.\n- Realistic material "
         "rendering: true metallic reflections and highlights, real glaze, glass or wood behaviour; the original colours "
         "and finish exactly (bronze stays bronze, silver stays silver, gold stays gold) - neutral white balance, no "
         "colour grading.",
-        identity_block(count_result, item_names, n_refs, purpose="close-up").replace(
-            "Never crop a product of the main composition by the image edge.",
-            "Partial cropping at the frame edges is allowed in this close-up, but never cut through a distinctive detail."),
+        references_rule(n_refs),
         "ACCURACY\n- Show only pieces that exist in the set, each with its exact real design (same bowl shape, tine count, "
         "handle twist, hammering, engraving or cutwork). Never invent a piece, a texture, an engraving or a pattern "
         "that is not visible in the photographs, and never show two copies of a piece that exists only once.",
         "NO GRAPHICS\n- No text, labels, logos, arrows, lines, circles, insets, borders or icons. One single photograph, "
         "not a collage.",
     ]
+    if names:
+        sections.append("REAL SET PIECES (identity reference): " + "; ".join(names) + ".")
+    elif count_result is not None and count_result.confident:
+        sections.append(f"The reference set has {count_result.count} separate pieces.")
     cleaned = " ".join(str(note or "").split())[:400]
     if cleaned:
         sections.append("SELLER NOTES (facts only, never shown as text): " + cleaned)

@@ -1,30 +1,42 @@
-import { useEffect, useState } from 'react';
-import { Eye, EyeOff, LockKeyhole, ArrowRight, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff, ArrowRight, ShieldCheck } from 'lucide-react';
 import './auth.css';
 
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
+async function authRequest(path, options, timeout, controller = new AbortController()) {
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    return await fetch(API + '/api/auth/' + path, {
+      ...options, credentials: 'include', cache: 'no-store', signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default function AuthGate({ children }) {
-  const [status, setStatus] = useState('checking');
+  const [status, setStatus] = useState('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const [account, setAccount] = useState('');
+  const sessionCheck = useRef(null);
 
   useEffect(() => {
-    let active = true;
-    fetch(`${API}/api/auth/me`, { credentials: 'include', cache: 'no-store' })
+    const controller = new AbortController();
+    sessionCheck.current = controller;
+    authRequest('me', {}, 12000, controller)
       .then(async (r) => {
-        if (!active) return;
-        if (r.ok) {
-          const data = await r.json();
-          if (active) { setAccount(data.username || ''); setStatus('ready'); }
-        } else setStatus('login');
+        if (!r.ok) return;
+        const data = await r.json();
+        if (!controller.signal.aborted) { setAccount(data.username || ''); setStatus('ready'); }
       })
-      .catch(() => { if (active) { setStatus('login'); setError('Unable to connect to the backend.'); } });
-    return () => { active = false; };
+      .catch(() => { /* The sign-in form is already available. */ });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -38,23 +50,34 @@ export default function AuthGate({ children }) {
 
   async function signIn(e) {
     e.preventDefault();
+    if (busy) return;
+    sessionCheck.current?.abort();
     setError(''); setBusy(true);
+    const waitingTimer = setTimeout(() => setWaiting(true), 6000);
     try {
-      const r = await fetch(`${API}/api/auth/login`, {
-        method: 'POST', credentials: 'include',
+      const r = await authRequest('login', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
-      });
+      }, 75000);
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.detail || 'Login failed');
+      if (r.status >= 500) throw new Error('The studio is temporarily unavailable. Please try again in a moment.');
+      if (!r.ok) throw new Error(data.detail || 'Could not sign in. Please try again.');
       setAccount(data.username || username); setPassword(''); setStatus('ready');
-    } catch (err) { setError(err.message || 'Could not sign in'); }
-    finally { setBusy(false); }
+    } catch (err) {
+      setError(err.name === 'AbortError'
+        ? 'The studio took too long to respond. Please try signing in again.'
+        : err.message || 'Could not sign in');
+    } finally {
+      clearTimeout(waitingTimer);
+      setWaiting(false);
+      setBusy(false);
+    }
   }
 
   async function signOut() {
     try {
-      await fetch(`${API}/api/auth/logout`, { method: 'POST', credentials: 'include' });
+      await authRequest('logout', { method: 'POST' }, 12000);
     } catch (err) {
       console.warn('Logout request failed:', err);
     } finally {
@@ -73,10 +96,7 @@ export default function AuthGate({ children }) {
               <img src="/de-maison-logo.png" alt="De Maison Decor logo" />
               <div><strong>DE MAISON DECOR</strong><span>IMAGE CREATION STUDIO</span></div>
             </div>
-            {status === 'checking' ? (
-              <div className="ma-auth-loading"><LockKeyhole size={18} /> Checking secure session…</div>
-            ) : (
-              <div className="ma-auth-login">
+            <div className="ma-auth-login">
                 <div className="ma-auth-eyebrow">WELCOME BACK</div>
                 <h1>Sign in to your studio</h1>
                 <p className="ma-auth-subtitle">Access your private product image creation workspace.</p>
@@ -89,13 +109,13 @@ export default function AuthGate({ children }) {
                     <button type="button" onClick={() => setVisible(v => !v)} aria-label={visible ? 'Hide password' : 'Show password'}>{visible ? <EyeOff size={18} /> : <Eye size={18} />}</button>
                   </div>
                   {error && <div className="ma-auth-error" role="alert">{error}</div>}
+                  {waiting && <p className="ma-auth-subtitle" role="status">The studio is taking a little longer to respond.</p>}
                   <button className="ma-auth-submit" type="submit" disabled={busy}>
                     {busy ? 'Signing in…' : 'Enter Studio'} <ArrowRight size={17} />
                   </button>
                 </form>
                 <div className="ma-auth-foot"><ShieldCheck size={15} /> Secure client access</div>
-              </div>
-            )}
+            </div>
           </div>
         </section>
         <aside className="ma-auth-right" aria-label="About De Maison Decor Studio">

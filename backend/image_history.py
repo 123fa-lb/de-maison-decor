@@ -1,93 +1,183 @@
-"""Auto-save generated JPEGs for 30 days, even without user downloads."""
-import os, sqlite3, uuid, threading, time, logging
-from datetime import datetime, timezone, timedelta
+"""Persist generated images in MongoDB and keep existing disk archives readable."""
+import logging
+import os
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote, unquote
+
+from bson import ObjectId
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from gridfs import GridFSBucket, NoFile
+from starlette.concurrency import run_in_threadpool
+
+from backend.auth import database
 
 router = APIRouter(prefix="/api/history", tags=["Generated Images"])
 BASE = Path(os.getenv("MAISON_HISTORY_DIR", str(Path(__file__).resolve().parent / "data" / "generated_history")))
 DB = BASE / "history.sqlite3"
 RETENTION = timedelta(days=30)
-_lock = threading.RLock()
+BUCKET = "generated_images"
 log = logging.getLogger(__name__)
 
-def _db():
-    BASE.mkdir(parents=True, exist_ok=True)
-    con=sqlite3.connect(str(DB),timeout=20)
-    con.execute("CREATE TABLE IF NOT EXISTS images (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, sku TEXT NOT NULL, category TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL)")
-    con.execute("CREATE INDEX IF NOT EXISTS images_created_at ON images(created_at)")
-    return con
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+def _store(data, sku, category):
+    if not data or len(data) > 30 * 1024 * 1024:
+        raise ValueError("Image size is outside the archive limit")
+    created = _utcnow()
+    bucket = GridFSBucket(database(), bucket_name=BUCKET)
+    bucket.upload_from_stream(
+        "image.jpg",
+        data,
+        metadata={
+            "created_at": created,
+            "expires_at": created + RETENTION,
+            "sku": sku[:180] or "Unassigned",
+            "category": category[:60] or "Image",
+        },
+    )
+
 
 def cleanup():
-    cutoff=(datetime.now(timezone.utc)-RETENTION).isoformat()
-    with _lock:
-        with _db() as con:
-            old=con.execute("SELECT filename FROM images WHERE created_at < ?",(cutoff,)).fetchall()
-            con.execute("DELETE FROM images WHERE created_at < ?",(cutoff,))
-        for (name,) in old:
-            try: (BASE / name).unlink(missing_ok=True)
-            except OSError: log.exception("Failed to delete expired generated image")
+    db = database()
+    files = db[BUCKET + ".files"]
+    files.create_index("metadata.expires_at")
+    bucket = GridFSBucket(db, bucket_name=BUCKET)
+    for doc in files.find({"metadata.expires_at": {"$lte": _utcnow()}}, {"_id": 1}).batch_size(100):
+        bucket.delete(doc["_id"])
+
+
+def _cleanup_legacy():
+    if not DB.is_file():
+        return
+    cutoff = (_utcnow() - RETENTION).isoformat()
+    with closing(sqlite3.connect(str(DB), timeout=5)) as con, con:
+        expired = con.execute("SELECT filename FROM images WHERE created_at < ?", (cutoff,)).fetchall()
+        con.execute("DELETE FROM images WHERE created_at < ?", (cutoff,))
+    for (name,) in expired:
+        (BASE / Path(name).name).unlink(missing_ok=True)
+
 
 def _cleanup_loop():
     while True:
-        try: cleanup()
-        except Exception: log.exception("Image history cleanup failed")
-        time.sleep(6*60*60)
+        try:
+            cleanup()
+        except Exception as exc:
+            log.warning("Image history cleanup unavailable (%s)", type(exc).__name__)
+        try:
+            _cleanup_legacy()
+        except (OSError, sqlite3.Error) as exc:
+            log.warning("Legacy image cleanup unavailable (%s)", type(exc).__name__)
+        time.sleep(6 * 60 * 60)
+
 
 def start_history_cleanup():
-    threading.Thread(target=_cleanup_loop,daemon=True,name="maison-history-retention").start()
+    threading.Thread(target=_cleanup_loop, daemon=True, name="maison-history-retention").start()
 
-def _store(data, sku, category):
-    if not data or len(data)>30*1024*1024: return
-    ident=uuid.uuid4().hex
-    name=ident+'.jpg'
-    with _lock:
-        BASE.mkdir(parents=True,exist_ok=True)
-        path=BASE/name
-        path.write_bytes(data)
-        try:
-            with _db() as con:
-                con.execute("INSERT INTO images VALUES (?,?,?,?,?,?)",(ident,datetime.now(timezone.utc).isoformat(),sku[:180] or 'Unassigned',category[:60] or 'Image',name,len(data)))
-        except Exception:
-            path.unlink(missing_ok=True)
-            raise
 
-async def archive_generated_image(request,call_next):
-    response=await call_next(request)
-    if request.method!='POST' or request.url.path not in ('/api/studio/generate','/api/studio/compose-local','/api/maison/generate') or response.status_code!=200 or not response.headers.get('content-type','').startswith('image/jpeg'):
+async def archive_generated_image(request, call_next):
+    response = await call_next(request)
+    routes = ("/api/studio/generate", "/api/studio/compose-local", "/api/maison/generate")
+    if (request.method != "POST" or request.url.path not in routes or response.status_code != 200
+            or not response.headers.get("content-type", "").startswith("image/jpeg")):
         return response
-    # Starlette BaseHTTPMiddleware returns a streaming response. Reconstruct it after archiving.
-    chunks=[]
-    async for chunk in response.body_iterator:
-        chunks.append(chunk)
-    body=b''.join(chunks)
+
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    sku = unquote(response.headers.get("X-DeMaison-SKU", "Unassigned"))
+    category = response.headers.get("X-DeMaison-Category", "Image")
+    headers = dict(response.headers)
+    for name in ("content-length", "x-demaison-sku", "x-demaison-category"):
+        headers.pop(name, None)
     try:
-        _store(body,response.headers.get('X-DeMaison-SKU','Unassigned'),response.headers.get('X-DeMaison-Category','Image'))
-    except Exception:
-        log.exception('Image generated successfully but history archive failed')
-    headers=dict(response.headers)
-    headers.pop('content-length',None)
-    headers.pop('x-demaison-sku',None)
-    headers.pop('x-demaison-category',None)
-    return Response(content=body,status_code=response.status_code,headers=headers,media_type='image/jpeg',background=response.background)
+        await run_in_threadpool(_store, body, sku, category)
+        headers["x-demaison-history"] = "saved"
+    except Exception as exc:
+        log.warning("Generated image could not be archived (%s)", type(exc).__name__)
+        headers["x-demaison-history"] = "unavailable"
+    return Response(content=body, status_code=200, headers=headers, media_type="image/jpeg", background=response.background)
 
-@router.get('/images')
-def list_images(limit:int=300):
-    cleanup()
-    limit=max(1,min(limit,500))
-    with _db() as con:
-        con.row_factory=sqlite3.Row
-        rows=con.execute("SELECT id,created_at,sku,category,size FROM images ORDER BY created_at DESC LIMIT ?",(limit,)).fetchall()
-    return {'retention_days':30,'images':[dict(x) for x in rows]}
 
-@router.get('/images/{image_id}')
-def get_image(image_id:str):
-    if len(image_id)!=32 or not all(c in '0123456789abcdef' for c in image_id): raise HTTPException(404,'Image not found')
-    cutoff=(datetime.now(timezone.utc)-RETENTION).isoformat()
-    with _db() as con:
-        row=con.execute('SELECT filename,sku,category FROM images WHERE id=? AND created_at>=?',(image_id,cutoff)).fetchone()
-    if not row: raise HTTPException(404,'Image expired or not found')
-    file=BASE/row[0]
-    if not file.is_file(): raise HTTPException(404,'Image file missing')
-    return FileResponse(file,media_type='image/jpeg',filename=f'{row[1]}_{row[2]}_{image_id[:8]}.jpg',headers={'Cache-Control':'private, max-age=300'})
+def _legacy_list(limit):
+    if not DB.is_file():
+        return []
+    cutoff = (_utcnow() - RETENTION).isoformat()
+    with closing(sqlite3.connect(str(DB), timeout=5)) as con:
+        con.row_factory = sqlite3.Row
+        return [dict(row) for row in con.execute(
+            "SELECT id,created_at,sku,category,size FROM images WHERE created_at>=? ORDER BY created_at DESC LIMIT ?",
+            (cutoff, limit),
+        )]
+
+
+@router.get("/images")
+def list_images(limit: int = 300):
+    limit = max(1, min(limit, 500))
+    files = database()[BUCKET + ".files"]
+    docs = files.find({"metadata.expires_at": {"$gt": _utcnow()}}).sort("metadata.created_at", -1).limit(limit)
+    images = []
+    for doc in docs:
+        meta = doc["metadata"]
+        created = meta["created_at"]
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        images.append({
+            "id": str(doc["_id"]), "created_at": created.isoformat(),
+            "sku": meta["sku"], "category": meta["category"], "size": doc["length"],
+        })
+    images.extend(_legacy_list(limit))
+    images.sort(key=lambda row: row["created_at"], reverse=True)
+    return {"retention_days": RETENTION.days, "images": images[:limit]}
+
+
+def _legacy_image(image_id):
+    if not DB.is_file() or len(image_id) != 32 or any(char not in "0123456789abcdef" for char in image_id):
+        raise HTTPException(404, "Image expired or not found")
+    cutoff = (_utcnow() - RETENTION).isoformat()
+    with closing(sqlite3.connect(str(DB), timeout=5)) as con:
+        row = con.execute(
+            "SELECT filename,sku,category FROM images WHERE id=? AND created_at>=?", (image_id, cutoff),
+        ).fetchone()
+    if not row or not (BASE / row[0]).is_file():
+        raise HTTPException(404, "Image expired or not found")
+    return FileResponse(
+        BASE / row[0], media_type="image/jpeg", filename=f"{row[1]}_{row[2]}_{image_id[:8]}.jpg",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@router.get("/images/{image_id}")
+def get_image(image_id: str):
+    if not ObjectId.is_valid(image_id):
+        return _legacy_image(image_id)
+    db = database()
+    ident = ObjectId(image_id)
+    doc = db[BUCKET + ".files"].find_one({"_id": ident, "metadata.expires_at": {"$gt": _utcnow()}})
+    if not doc:
+        raise HTTPException(404, "Image expired or not found")
+    try:
+        image = GridFSBucket(db, bucket_name=BUCKET).open_download_stream(ident)
+    except NoFile:
+        raise HTTPException(404, "Image expired or not found") from None
+
+    def chunks():
+        try:
+            while block := image.readchunk():
+                yield block
+        finally:
+            image.close()
+
+    meta = doc["metadata"]
+    filename = quote(f"{meta['sku']}_{meta['category']}_{image_id[:8]}.jpg", safe="")
+    return StreamingResponse(chunks(), media_type="image/jpeg", headers={
+        "Content-Length": str(doc["length"]),
+        "Content-Disposition": f"inline; filename*=UTF-8''{filename}",
+        "Cache-Control": "private, max-age=300",
+    })
