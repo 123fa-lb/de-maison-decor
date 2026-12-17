@@ -230,7 +230,7 @@ _TYPOGRAPHY = """TYPOGRAPHY AND TEXT
 - Decide the wording before rendering. Proofread every visible letter, including brand names, plural endings and compound words. Never abbreviate or partially spell words to squeeze text into a space. Use fewer words when space is tight."""
 
 _TRUTH = """TRUTHFULNESS
-- Use the seller's product name and feature wording below when given, character for character, without spelling changes or paraphrasing. Otherwise write a short truthful title for the product type and describe only clearly visible characteristics (shape, colour, finish, pattern, number of pieces).
+- Use the seller's product name and feature wording below when given, character for character, without spelling changes or paraphrasing. Otherwise use a short neutral product name and clearly visible features. Omit angle, facet and side counts unless the original views establish them unambiguously. Never guess a named geometric shape from an oblique view.
 - Never invent materials, certifications, specifications, durability, safety, food-safety, manufacturing or performance claims.
 - Never print dimensions, sizes, weights, capacities, prices or any other numbers unless they appear in the seller's wording, and then copy them exactly.
 - No star ratings, reviews, testimonials, seals, "best seller" or other badges, no promotional stickers and no icon rows.

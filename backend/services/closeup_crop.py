@@ -70,6 +70,24 @@ def finalize_closeup(image: Image.Image):
     return out, report
 
 
+def is_uncropped_white_set(image: Image.Image):
+    """Identify a fully in-frame set only when a continuous white margin gives clear evidence."""
+    import cv2
+
+    sample = np.asarray(image.convert("RGB").resize((384, 384), Image.Resampling.LANCZOS))
+    border = np.concatenate((sample[:4].reshape(-1, 3), sample[-4:].reshape(-1, 3),
+                             sample[:, :4].reshape(-1, 3), sample[:, -4:].reshape(-1, 3)))
+    if (border.min(axis=-1) >= 231).mean() < 0.96:
+        return False
+    foreground = (sample.min(axis=-1) < 210).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(foreground, connectivity=8)
+    pieces = stats[1:][stats[1:, cv2.CC_STAT_AREA] >= 450]
+    if len(pieces) < 2:
+        return False
+    x, y, width, height, _ = pieces.T
+    return bool(((x >= 5) & (y >= 5) & (x + width <= 379) & (y + height <= 379)).all())
+
+
 def _tile_stat(values: np.ndarray, fn) -> np.ndarray:
     h, w = values.shape
     th, tw = h // _TILE, w // _TILE

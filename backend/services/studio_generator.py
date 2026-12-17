@@ -1785,6 +1785,18 @@ Generate ONE clean dimension image using Gemini.
                 multi_refs = [multi_clean_part]
             prompt = mig.build_prompt(multi_items, positions=multi_positions, note=note, layout=multi_layout)
         parts.append(types.Part.from_text(text=prompt))
+        if category == "white" and comparison_parts:
+            parts.extend([
+                types.Part.from_text(text=(
+                    "The following images are previously delivered angles to avoid repeating. Use only the first "
+                    f"{len(original_parts)} uploaded photos as the source of product identity."
+                )),
+                *comparison_parts,
+                types.Part.from_text(text=(
+                    "Produce the requested new angle. Compare visible surfaces, openings and depth with the prior "
+                    "views. Change the camera side or elevation visibly, while preserving the authentic product."
+                )),
+            ])
 
         meter = _UsageMeter(gemini_client.connect(key))
         client = meter
@@ -1841,17 +1853,17 @@ Generate ONE clean dimension image using Gemini.
                     closeup_is_multi = True
                     closeup_mode = "multi-product"
                     if crop_part is not None:
-                        parts.insert(0, crop_part)
+                        parts[:] = [crop_part, parts[-1]]
                         closeup_mode = "multi-product+crop"
                     parts[-1] = types.Part.from_text(text=closeup_multi.build_multi_closeup_prompt(
-                        note, product_set, seller_names, len(files), category=analysis["category"],
+                        note, product_set, seller_names, 1 if crop_part is not None else len(files), category=analysis["category"],
                         has_crop=crop_part is not None, visible_items=analysis["visible_items"],
                     ))
                 elif analysis:
                     closeup_feature = analysis["feature_name"]
                     closeup_mode = "analysis"
                     if crop_part is not None:
-                        if os.getenv("DEMAISON_CLOSEUP_INCLUDE_FULL_REFS", "1").strip() == "1":
+                        if os.getenv("DEMAISON_CLOSEUP_INCLUDE_FULL_REFS", "0").strip() == "1":
                             parts.insert(0, crop_part)
                             closeup_mode = "analysis+crop"
                         else:

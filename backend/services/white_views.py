@@ -17,6 +17,8 @@ from io import BytesIO
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
+from backend.services.photo_finish import FINISHING, clean_incidental_specks
+
 CANVAS = 2000
 FILL = 0.80                     # longest product side as a fraction of the canvas
 MAX_UPSCALE = 1.6               # never enlarge the photo more than this (quality)
@@ -81,6 +83,7 @@ def build_white_prompt(variation, identity="", note="", *, reference_angle=0):
                     "photographed. Never replace them with a more typical design for this product type. Only the "
                     "camera moves. Keep unseen surfaces plain and consistent with the photo; never invent markings, "
                     "logos, engravings, joints or parts to make an angle look different.")
+    sections.append("SURFACE FINISH\n" + FINISHING)
     cleaned = " ".join(str(note or "").split())[:400]
     if cleaned:
         sections.append("SELLER NOTES (facts only, never shown as text): " + cleaned)
@@ -137,6 +140,7 @@ def local_white(image_bytes, segmenter=None):
     pad = max(4, int(0.01 * max(image.size)))
     box = (max(0, x0 - pad), max(0, y0 - pad), min(image.width, x1 + pad), min(image.height, y1 + pad))
     cut = rgba.crop(box)
+    cut, removed = clean_incidental_specks(cut, cut.getchannel("A"))
     del rgba, alpha
     bw, bh = x1 - x0, y1 - y0
     scale = min(FILL * CANVAS / max(bw, bh), MAX_UPSCALE)
@@ -150,7 +154,7 @@ def local_white(image_bytes, segmenter=None):
     shadow = Image.new("RGB", (nw, nh), (60, 60, 60))
     canvas.paste(shadow, (ox, oy + max(4, int(0.006 * CANVAS))), shadow_alpha)
     canvas.paste(cut.convert("RGB"), (ox, oy), a)
-    report.update(reliable=True, scale=round(scale, 3), fill=round(max(nw, nh) / CANVAS, 3))
+    report.update(reliable=True, scale=round(scale, 3), fill=round(max(nw, nh) / CANVAS, 3), specks_cleaned=removed)
     buf = BytesIO()
     canvas.save(buf, "JPEG", quality=95, subsampling=0)
     return buf.getvalue(), report

@@ -40,6 +40,7 @@ ANALYSIS_PROMPT = """You are a product-photography art director. The attached im
 Choose up to 3 DIFFERENT real features that could each make a premium macro detail photograph for an online store, best first.
 Rank by how DISTINCTIVE the feature is for THIS product: (1) the signature feature a shopper would recognise this product by (a pattern, engraving, map, dial, inlay, weave, stitching, cutwork, ornament, unusual structure); (2) functional hardware or construction (closure, lid, cap, hinge, handle, spout, latch, clasp, knob, joint); (3) edges and transitions (rim, bevel, seam, frame, corner, base).
 Never choose a large smooth uniform surface, the whole product, or anything not clearly visible and sharp in the images. Candidates must be physically different parts, not the same part twice. If the product is plain, choose its most informative real construction details.
+Focus on the actual item being sold. Disregard staging accessories and objects placed inside or beside it to demonstrate use, unless those objects belong to the SKU. For a container, prefer its real rim, trim, join or material detail over the contents. Keep rooms and background objects out of the feature box.
 
 For each candidate pick the image where the feature is clearest and largest and give a bounding box:
 - "box_2d" = [ymin, xmin, ymax, xmax], integers normalised to 0-1000 on that image.

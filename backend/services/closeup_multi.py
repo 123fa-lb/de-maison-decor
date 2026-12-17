@@ -14,6 +14,8 @@ References with separate visible pieces can go straight to one Gemini image requ
 
 import re
 
+from backend.services.photo_finish import FINISHING, STUDIO_BACKDROP
+
 CATEGORIES = {
     "utensils": ("spoon", "fork", "ladle", "server", "serving", "cutlery", "flatware", "tong", "tongs", "knife",
                  "spatula", "skimmer", "utensil", "cake server", "salad"),
@@ -97,12 +99,11 @@ def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_re
         "single product and NOT a full catalogue shot of the whole set.\n- " + ARRANGE[cat] + "\n- The camera is close: "
         "the important portions fill the frame - " + FOCUS[cat] + ".\n- Frame tightly enough that at least one piece "
         "extends beyond the frame. The camera must not zoom out to include complete bodies or handles. Keep each "
-        "featured detail sharp and fully visible. Use the reference set to choose "
-        "the pieces for this composition; open space around every complete piece would be a catalogue shot. "
-        "For cutlery, keep the utensils parallel on a diagonal: several polished bowls or working ends should be "
-        "recognizable, and long handles can leave the frame. Preserve each piece's finish and handle pattern.",
-        "PHOTOGRAPHY\n- Clean pure white or very light neutral seamless background, soft professional studio light, a "
-        "gentle natural shadow, shallow but sufficient depth of field so the key details are crisp.\n- Realistic material "
+        "featured detail sharp. Use the reference set to choose the pieces for this composition; open space around "
+        "every complete piece would be a catalogue shot. Establish the crop before rendering. For cutlery, put the "
+        "bowls, tines and their handle joins in the diagonal close-up. Crop long handle ends out of the square so the "
+        "working ends and true finish can be inspected at a large scale.",
+        "PHOTOGRAPHY\n- Soft professional studio light and sufficient depth of field for all featured pieces.\n- Realistic material "
         "rendering: true metallic reflections and highlights, real glaze, glass or wood behaviour; the original colours "
         "and finish exactly (bronze stays bronze, silver stays silver, gold stays gold) - neutral white balance, no "
         "colour grading.",
@@ -112,10 +113,12 @@ def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_re
         "that is not visible in the photographs, and never show two copies of a piece that exists only once.",
         "NO GRAPHICS\n- No text, labels, logos, arrows, lines, circles, insets, borders or icons. One single photograph, "
         "not a collage.",
+        "STUDIO BACKDROP\n" + STUDIO_BACKDROP,
+        "SURFACE FINISH\n" + FINISHING,
     ]
     if has_crop:
-        sections.insert(1, "IMAGE ORDER: the first image is a real tight crop for framing. Follow its scale closely. "
-                        "The remaining images show the original set for identity only. Do not zoom out to their framing.")
+        sections.insert(1, "FRAMING REFERENCE: the attached image is a real tight crop. Use its scale and the "
+                        "visible details. Bodies and handles already outside this crop should stay out of frame.")
     if names:
         sections.append("REAL SET PIECES (identity reference): " + "; ".join(names) + ".")
     elif count_result is not None and count_result.is_set:
@@ -146,9 +149,11 @@ def build_auto_closeup_prompt(note="", n_refs=1):
         "If the photos show a set, make a combined macro of several real pieces together. For cutlery, arrange "
         "the pieces diagonally and roughly parallel, keep the bowls, tines and textured handle sections sharp, "
         "and let the long handles continue beyond the frame. Keep the original material and finish of each piece.",
-        "If the photos show one item, make a tight macro of its distinctive texture, finish or construction detail.",
-        "Use a clean white or light neutral studio background. Keep the original product details and colors. "
-        "Avoid invented or duplicated products, graphics, borders and collage layouts.",
+        "If the photos show one item, make a tight macro of its distinctive texture, finish or construction detail. "
+        "Focus on a real feature of the product itself, with surrounding product extending out of frame.",
+        STUDIO_BACKDROP,
+        FINISHING,
+        "Keep the original product details and colors. Avoid invented or duplicated products, graphics, borders and collage layouts.",
     ]
     cleaned = " ".join(str(note or "").split())[:400]
     if cleaned:

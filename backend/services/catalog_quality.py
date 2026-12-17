@@ -8,7 +8,9 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from backend.services import gemini_client, memory_guard, white_views
+from backend.services.closeup_crop import is_uncropped_white_set
 from backend.services.generation_qa import run_quality_gate
+from backend.services.photo_finish import polish_jpeg
 
 
 _IDENTITY = (
@@ -16,6 +18,9 @@ _IDENTITY = (
     "parts, and distinct pieces. Look closely at handles, caps, decorations and attachments. A new viewing angle "
     "can reveal a documented surface without changing the design. In a macro, parts outside the frame are allowed."
 )
+_FINISH = ("The image has clean, even commercial lighting and crisp natural finish. Reject obvious temporary dirt, "
+           "fingerprints, dust, isolated artificial spots, smearing, sharpening halos or blown-out glare. Keep actual "
+           "grain, patina, engraved marks and real product characteristics.")
 _CHECKS = {
     "white": {
         "identity": _IDENTITY + " Show the complete product or set once, with no added or missing pieces.",
@@ -24,6 +29,7 @@ _CHECKS = {
         "distinct": "Compared with original 1 and every earlier White output, visible surface, foreshortening, "
                     "depth or elevation proves a different camera view. Repositioning, rotation in the image plane, "
                     "mirroring, and lighting changes alone do not count. For angle 1 compare prior outputs only.",
+        "finish": _FINISH,
     },
     "closeup": {
         "identity": _IDENTITY,
@@ -32,6 +38,10 @@ _CHECKS = {
                    "features remain recognizable. It is fine for bodies or handles to continue off the edge.",
         "group": "A single product has one clear detail. A set close-up shows recognizable detail from several real "
                  "pieces together, from all pieces in a set of two to four. Do not count reflections or attached parts.",
+        "background": "Every visible backdrop area is clean seamless white or near-white with a faint photo shadow. "
+                      "Reject a visible room, counter seam, furniture, packaging, or unrelated staging props, even "
+                      "when they appeared in the original. If the product fills the view with no backdrop, this passes.",
+        "finish": _FINISH,
     },
     "infographic": {
         "identity": _IDENTITY + " Count the full products in the hero and reject full duplicates in detail insets.",
@@ -40,7 +50,8 @@ _CHECKS = {
         "copy": "If seller wording is supplied, it is rendered verbatim, with only typography and line breaks "
                 "changed. No extra editorial wording is present. Without seller wording, use short readable labels.",
         "claims": "Every statement is supported by a visible feature or by an explicit seller fact. Features like "
-                  "wireless charging, exact materials, dimensions, or performance need explicit seller confirmation.",
+                  "wireless charging, exact materials, dimensions, or performance need explicit seller confirmation. "
+                  "Reject a shape term or side count contradicted by the visible geometry of the original.",
         "layout": "Detail insets show real partial features only. There are no arrows, leader lines or connectors.",
     },
 }
@@ -51,6 +62,8 @@ _CORRECTIONS = {
     "distinct": "Choose a visibly different camera position with physical depth and elevation, matching the target.",
     "framing": "Move much closer until the real featured details fill the frame and product bodies extend beyond it.",
     "group": "Use the actual number of products and show clear detail from multiple pieces when photographing a set.",
+    "background": "Replace the whole room and staging with seamless white. Take any unrelated display props out of the shot.",
+    "finish": "Use soft, even studio light and remove visible dust, specks, smudges and artificial marks while preserving real texture.",
     "spelling": "Use fewer and larger letters and copy the permitted wording letter by letter. Proofread every label.",
     "copy": "Copy the supplied wording exactly with no added claims or editorial text.",
     "claims": "Use only visible features and explicitly provided seller facts. Remove unsupported claims.",
@@ -90,10 +103,12 @@ def _normalized_copy(value):
     return " ".join(text.translate(str.maketrans("‘’“”–—", "''\"\"--")).split())
 
 
-def _review(client, types, category, originals, candidate, comparisons, context, wording):
+def _review(client, types, category, originals, candidate, comparisons, context, wording, set_expected):
     checks = _CHECKS[category]
     if category == "white" and _near_duplicate(candidate, comparisons):
         return {"checked": True, "passed": False, "issues": ["distinct"], "correction": _CORRECTIONS["distinct"]}
+    if category == "closeup" and set_expected and is_uncropped_white_set(candidate):
+        return {"checked": True, "passed": False, "issues": ["framing"], "correction": _CORRECTIONS["framing"]}
 
     sections = [
         f"Independently review a finished {category} image for a product catalogue.",
@@ -166,10 +181,13 @@ def check_generated(label, client, types, model, config, parts, result_bytes, re
         context = (f"Seller wording to compare character by character: {wording or '(none)'}\n"
                    f"Seller notes to use as the only source for non-visible facts: {note.strip()[:600] or '(none)'}")
 
+    finish = polish_jpeg if category in ("white", "closeup") else None
+    if finish is not None:
+        result_bytes = finish(result_bytes)
     result, _, report, _ = run_quality_gate(
         label, client, types, model, config, parts, result_bytes, response,
-        lambda candidate: _review(client, types, category, originals, candidate, comparisons, context, wording),
-        require_pass=True,
+        lambda candidate: _review(client, types, category, originals, candidate, comparisons, context, wording, set_expected),
+        require_pass=True, prepare_retry=finish,
     )
     if report["final"] in ("accepted", "retry_used"):
         return result, "passed"

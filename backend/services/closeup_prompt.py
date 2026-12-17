@@ -1,8 +1,10 @@
 # DEMAISON_CLOSEUP_V42_PROMPT
 """
 Single authoritative prompt for the Close-up category (Close-up ONLY).
-Pure function, no dependencies, no API calls: testable offline.
+Prompt construction without API calls.
 """
+
+from backend.services.photo_finish import FINISHING, STUDIO_BACKDROP
 
 _HEAD = """You are a commercial product-detail photographer. The attached photographs show ONE real product (a single SKU). They are the only source of truth for what it looks like.
 
@@ -24,8 +26,8 @@ _CROP_LINE = "IMAGE ORDER: the FIRST attached image is a tight reference crop of
 _FRAME = """
 STEP 2 - FRAME THE SHOT (this is a macro, NOT a product portrait)
 - Macro look, roughly 100 mm lens equivalent, camera close to the feature, the same viewpoint family as the references (a slight three-quarter angle is fine), natural orientation, no wide-angle distortion.
-- The COMPLETE feature, from where it starts to where it ends, sits fully inside the frame with a clear margin of 6-10 percent on every side. Nothing important touches or crosses the edge.
-- The feature occupies about 60-75 percent of the frame, centred with natural balance. Real adjacent geometry (neck, shoulder, mounting point, neighbouring surface) fills the rest and falls away softly.
+- Frame one coherent section of the feature so its construction and texture read clearly. Keep the key detail legible and let the larger product continue out of frame.
+- Feature and nearby real texture span most of the image. Show one context cue, such as the rim beside its trim or the joint beside the finish. Exclude unrelated demonstration objects from this crop.
 - Do NOT show the long body of the product. Plain, unfeatured body surface may fill no more than about one sixth of the frame. No empty band of backdrop above the subject. Never a full-product view or a half-product portrait.
 
 STEP 3 - PHOTOGRAPHIC QUALITY
@@ -33,7 +35,6 @@ STEP 3 - PHOTOGRAPHIC QUALITY
 - Large soft key light plus a thin rim or edge light so contours separate from the backdrop; controlled specular highlights. On black or dark products use grazing and rim light so form, texture, seams and edges read clearly, without lifting black to grey and without flat lighting.
 - True colours and true finish. No waxy smoothing, no sharpening halos, no noise, no invented texture.
 - Material-aware light: on polished, mirror-like or plated metal (silver, chrome, brass, gold) use large diffused sources and smooth gradient reflections so engravings, cut-outs and edges read clearly, with no blown-out highlights and no black mirror patches; on glass keep true transparency and crisp edges; on wood, stone, ceramic, leather and textiles rake the light gently across the surface to reveal the real grain, glaze, stitching or weave.
-- Background: seamless clean WHITE studio backdrop, fading at most to very light grey. Never a mid-grey or dark backdrop. Only a subtle natural shadow. No props, surfaces, hands or scenery.
 
 FIDELITY (overrides every style instruction above)
 - Keep the exact geometry, proportions, colours, material, finish, number of parts and construction of the real product.
@@ -52,7 +53,7 @@ TASK
 Re-photograph EXACTLY this view as a premium square 1:1 macro product-detail photograph, as if shot with a 100 mm macro lens on a professional studio set.
 
 KEEP (do not change)
-- The same camera angle, the same framing and the same scale. The feature stays LARGE, about 70-75 percent of the frame, fully visible with a margin of 8-12 percent on every side.
+- Keep the same viewpoint and crop scale for the feature. Move in a little more if that removes empty space or incidental objects while preserving a clear view of the featured construction.
 - The exact geometry, proportions, colours, finish, parts and construction shown. Do not add, remove or redesign anything.
 - Where the product continues beyond the bottom or side edge of the reference, let it simply continue out of the frame. Do NOT zoom out, do NOT complete the rest of the product, do NOT add a long body or any other part.
 
@@ -60,7 +61,6 @@ IMPROVE
 - Crisp focus across the whole feature, real micro-texture, clean defined edges. No waxy smoothing, no sharpening halos, no noise, no invented texture.
 - Professional studio lighting: large soft key light plus a thin rim or edge light that separates the product from the backdrop. On black or dark products use grazing and rim light so seams, edges, texture and form are clearly readable, without turning black to grey.
 - Material-aware light: on polished, mirror-like or plated metal (silver, chrome, brass, gold) use large diffused sources and smooth gradient reflections so engravings, cut-outs and edges read clearly, with no blown-out highlights and no black mirror patches; on glass keep true transparency and crisp edges; on wood, stone, ceramic, leather and textiles rake the light gently across the surface to reveal the real grain, glaze, stitching or weave.
-- Replace the background with a seamless clean WHITE studio backdrop (at most a very light grey fade) and a subtle natural shadow. Remove dust, fingerprints and stray reflections from the backdrop. No props, surfaces, hands or scenery.
 - If a tiny detail is not clearly resolved in the reference, keep it soft and truthful; never fabricate it.
 
 OUTPUT
@@ -78,20 +78,18 @@ def build_closeup_prompt(note="", analysis=None, has_crop=False, crop_only=False
             name=_line(analysis["feature_name"], 80),
             desc=_line(analysis.get("feature_description"), 300) or "see the image",
         )
-        cleaned = (note or "").strip()
-        if cleaned:
-            prompt += "\n\nSELLER NOTES (facts only; do not add marketing claims or text to the image): " + cleaned[:600]
-        return prompt
-    prompt = _HEAD
-    if analysis and analysis.get("feature_name"):
-        prompt += _CHOSEN.format(
-            name=_line(analysis["feature_name"], 80),
-            desc=_line(analysis.get("feature_description"), 300) or "see the references",
-            crop_line=_CROP_LINE if has_crop else "",
-        )
     else:
-        prompt += _CHOOSE
-    prompt += _FRAME
+        prompt = _HEAD
+        if analysis and analysis.get("feature_name"):
+            prompt += _CHOSEN.format(
+                name=_line(analysis["feature_name"], 80),
+                desc=_line(analysis.get("feature_description"), 300) or "see the references",
+                crop_line=_CROP_LINE if has_crop else "",
+            )
+        else:
+            prompt += _CHOOSE
+        prompt += _FRAME
+    prompt += "\n\nSTUDIO BACKDROP\n" + STUDIO_BACKDROP + "\n\nSURFACE FINISH\n" + FINISHING
     cleaned = (note or "").strip()
     if cleaned:
         prompt += "\n\nSELLER NOTES (facts only; do not add marketing claims or text to the image): " + cleaned[:600]
