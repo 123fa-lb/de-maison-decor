@@ -2,13 +2,14 @@
 
 import json
 import unicodedata
+from functools import partial
 from io import BytesIO
 
 import numpy as np
 from PIL import Image, ImageOps
 
 from backend.services import gemini_client, memory_guard, white_views
-from backend.services.closeup_crop import is_uncropped_white_set
+from backend.services.closeup_crop import is_uncropped_white_set, reframe_white_set
 from backend.services.generation_qa import run_quality_gate
 from backend.services.photo_finish import polish_jpeg
 
@@ -183,6 +184,8 @@ def check_generated(label, client, types, model, config, parts, result_bytes, re
                    f"Seller notes to use as the only source for non-visible facts: {note.strip()[:600] or '(none)'}")
 
     finish = polish_jpeg if category in ("white", "closeup") else None
+    if category == "closeup" and set_expected:
+        finish = partial(polish_jpeg, reframe=reframe_white_set)
     if finish is not None:
         result_bytes = finish(result_bytes)
     result, _, report, _ = run_quality_gate(

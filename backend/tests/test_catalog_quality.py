@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 from backend import auth, image_history
 from backend.main import app
 from backend.services import client_messages, gemini_client, studio_generator
-from backend.services.closeup_crop import is_uncropped_white_set
+from backend.services.closeup_crop import is_uncropped_white_set, reframe_white_set
 from backend.services.closeup_multi import build_auto_closeup_prompt, build_multi_closeup_prompt
 from backend.services.infographic_prompt import build_infographic_prompt
 from backend.services.lifestyle_scale import build_lifestyle_prompt, evaluate_result
@@ -240,8 +240,31 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertIn("Remove the reference room", generation[-1].text)
         self.assertNotEqual(review[0].inline_data.data, generation[0].inline_data.data)
 
-    def test_full_set_on_white_is_caught_even_without_remote_review(self):
+    def test_full_set_is_reframed_before_review_with_paid_retry_disabled(self):
         wide = product_photo("dimgray", set_photo=True)
+        self.replies = [wide, CLOSEUP_PASS]
+
+        result = self.submit("closeup", source=wide, set_count="2")
+
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["X-DeMaison-History"], "saved")
+        self.assertEqual(len(self.model_calls), 2)
+        self.assertEqual([c["images"] for c in self.record.call_args.kwargs["provider_calls"]], [1, 0])
+        with Image.open(BytesIO(wide)) as initial, Image.open(BytesIO(result.content)) as final:
+            self.assertTrue(is_uncropped_white_set(initial))
+            self.assertFalse(is_uncropped_white_set(final))
+            self.assertEqual(final.size, initial.size)
+
+    def test_no_safe_crop_keeps_wide_shot_blocked(self):
+        image = Image.new("RGB", (400, 400), "white")
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((9, 9, 69, 69), fill="dimgray")
+        draw.ellipse((330, 330, 392, 392), fill="saddlebrown")
+        self.assertTrue(is_uncropped_white_set(image))
+        self.assertIsNone(reframe_white_set(image))
+        buf = BytesIO()
+        image.save(buf, "JPEG")
+        wide = buf.getvalue()
         self.replies = [wide]
 
         self.assert_rejected(self.submit("closeup", source=wide, set_count="2"))
@@ -294,3 +317,4 @@ class PhotoFinishingTests(unittest.TestCase):
     def test_edge_cropped_set_can_pass_local_framing_check(self):
         with Image.open(BytesIO(product_photo("dimgray", (0, 94, 290, 300), set_photo=True))) as photo:
             self.assertFalse(is_uncropped_white_set(photo))
+            self.assertIsNone(reframe_white_set(photo))

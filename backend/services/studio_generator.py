@@ -124,7 +124,7 @@ from backend.services.maison_client_v8 import make_infographic, make_dimensions,
 # DEMAISON_CLOSEUP_V40: close-up only (pure-Python helpers, no extra dependencies)
 from backend.services.closeup_prompt import build_closeup_prompt
 from backend.services.closeup_analysis import analyze_feature, feature_crop
-from backend.services.closeup_crop import finalize_closeup, assess_closeup
+from backend.services.closeup_crop import finalize_closeup, assess_closeup, reframe_white_set
 # DEMAISON_FIX_V4: consolidated infographic prompt, lifestyle scale control, QA gate
 from backend.services.infographic_prompt import build_infographic_prompt, resolve_theme, design_recipe
 from backend.services.lifestyle_scale import plan_lifestyle_scale, build_lifestyle_prompt, parse_dimensions_cm, verify_lifestyle_result, qa_warning_header
@@ -1843,6 +1843,11 @@ Generate ONE clean dimension image using Gemini.
                     full_ref.thumbnail((3000, 3000))
                     crop_img, crop_info = feature_crop([full_ref], {**analysis, "image_index": 0},
                                                        context_scale=1.05 if group else 1.30)
+                    if group and crop_img is not None:
+                        reframed = reframe_white_set(crop_img)
+                        if reframed is not None:
+                            crop_img = reframed
+                            crop_info["trimmed_set_margins"] = True
                     if crop_img is not None:
                         crop_buf = BytesIO()
                         crop_img.save(crop_buf, "JPEG", quality=95)

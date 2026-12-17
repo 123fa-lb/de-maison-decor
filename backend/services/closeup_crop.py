@@ -1,25 +1,4 @@
-# DEMAISON_CLOSEUP_V40_FINALIZE
-"""
-Close-up post-processing.
-
-What changed
-------------
-The previous version of this module chose a crop window by edge density and then
-cut the Gemini image down to ~70-76% of its size. That is exactly what removed the
-important feature (edge density is highest on silhouettes, text and noise, not on
-the most meaningful feature). Framing is now decided ONLY by the Gemini prompt.
-
-This module never crops and never discards pixels:
-
-  * finalize_closeup(): guarantees a square image by PADDING (edge replication) if
-    the model returned a non-square image. Already-square images pass through
-    untouched at native resolution.
-  * assess_closeup(): fast, local, advisory quality heuristics. It NEVER changes
-    the image and NEVER triggers another API request. Flags are for logging and
-    for the X-Closeup-QA response header only.
-
-Dependencies: Pillow and NumPy (both already used by the project).
-"""
+"""Measure Close-up framing, correct clearly wide set shots, and square the canvas."""
 
 from __future__ import annotations
 
@@ -70,22 +49,83 @@ def finalize_closeup(image: Image.Image):
     return out, report
 
 
-def is_uncropped_white_set(image: Image.Image):
-    """Identify a fully in-frame set only when a continuous white margin gives clear evidence."""
+def _enclosed_set(image: Image.Image):
+    """Find separate, fully in-frame pieces against a reliable white margin."""
     import cv2
 
-    sample = np.asarray(image.convert("RGB").resize((384, 384), Image.Resampling.LANCZOS))
+    sample = np.asarray(ImageOps.contain(image.convert("RGB"), (384, 384)))
+    h, w = sample.shape[:2]
     border = np.concatenate((sample[:4].reshape(-1, 3), sample[-4:].reshape(-1, 3),
                              sample[:, :4].reshape(-1, 3), sample[:, -4:].reshape(-1, 3)))
     if (border.min(axis=-1) >= 231).mean() < 0.96:
-        return False
+        return None, ()
     foreground = (sample.min(axis=-1) < 210).astype(np.uint8)
-    _, _, stats, _ = cv2.connectedComponentsWithStats(foreground, connectivity=8)
-    pieces = stats[1:][stats[1:, cv2.CC_STAT_AREA] >= 450]
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(foreground, connectivity=8)
+    indices = np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= max(140, round(0.003 * w * h))) + 1
+    pieces = stats[indices]
     if len(pieces) < 2:
-        return False
+        return None, ()
     x, y, width, height, _ = pieces.T
-    return bool(((x >= 5) & (y >= 5) & (x + width <= 379) & (y + height <= 379)).all())
+    if not ((x >= 5) & (y >= 5) & (x + width <= w - 5) & (y + height <= h - 5)).all():
+        return None, ()
+    return labels, indices
+
+
+def is_uncropped_white_set(image: Image.Image):
+    """Identify a studio set shot with open margins around every piece."""
+    labels, _ = _enclosed_set(image)
+    return labels is not None
+
+
+def reframe_white_set(image: Image.Image):
+    """Tighten a wide studio shot only when the crop retains detail from every detected piece."""
+    import cv2
+
+    labels, indices = _enclosed_set(image)
+    if labels is None or len(indices) > 8:
+        return None
+
+    h, w = labels.shape
+    distance = cv2.distanceTransform((labels > 0).astype(np.uint8), cv2.DIST_L2, 5)
+    areas, cores = [], []
+    for index in indices:
+        piece = labels == index
+        # The broad interior of each piece is a safer subject anchor than thin tips or reflections.
+        core = piece & (distance >= 0.55 * distance[piece].max())
+        areas.append(cv2.integral(piece.astype(np.uint8)))
+        cores.append(cv2.integral(core.astype(np.uint8)))
+
+    def fraction(table, x, y, side, inset=0):
+        left, top, right, bottom = x + inset, y + inset, x + side - inset, y + side - inset
+        return (table[bottom, right] - table[top, right] - table[bottom, left] + table[top, left]) / table[-1, -1]
+
+    best = None
+    best_score = -1.0
+    short_side = min(h, w)
+    for scale in (0.68, 0.74, 0.80, 0.86):
+        side = round(short_side * scale)
+        x, y = np.meshgrid(np.linspace(0, w - side, 13, dtype=int), np.linspace(0, h - side, 13, dtype=int))
+        retained = np.stack([fraction(table, x, y, side) for table in areas])
+        focus = np.stack([fraction(table, x, y, side, inset=3) for table in cores])
+        min_retained = retained.min(axis=0)
+        min_focus = focus.min(axis=0)
+        # Keep recognizable regions and show the cut on at least one piece. Leave wide shots otherwise.
+        valid = (min_retained >= 0.50) & (min_retained <= 0.91) & (min_focus >= 0.80)
+        score = np.where(valid, min_focus + focus.mean(axis=0) - 0.8 * scale, -1.0)
+        iy, ix = np.unravel_index(score.argmax(), score.shape)
+        if score[iy, ix] > best_score:
+            best_score = score[iy, ix]
+            best = (int(x[iy, ix]), int(y[iy, ix]), side)
+
+    if best is None:
+        return None
+    x, y, side = best
+    ow, oh = image.size
+    edge = min(ow, oh)
+    crop_side = min(edge, round(side * edge / short_side))
+    left, top = min(ow - crop_side, round(x * ow / w)), min(oh - crop_side, round(y * oh / h))
+    crop = image.crop((left, top, left + crop_side, top + crop_side))
+    return crop.resize((edge, edge), Image.Resampling.LANCZOS)
 
 
 def _tile_stat(values: np.ndarray, fn) -> np.ndarray:

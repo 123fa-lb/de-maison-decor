@@ -64,14 +64,15 @@ def clean_incidental_specks(image, alpha=None):
     return result, count
 
 
-def polish_jpeg(data):
+def polish_jpeg(data, *, reframe=None):
     """Apply the same finishing before review on both the first result and a corrective retry."""
     with memory_guard.heavy_section("photo-finishing"):
         with Image.open(BytesIO(data)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
         finished, removed = clean_incidental_specks(image)
-        if not removed:
+        reframed = reframe(finished) if reframe is not None else None
+        if reframed is None and not removed:
             return data
         output = BytesIO()
-        finished.save(output, "JPEG", quality=96, subsampling=0)
+        (finished if reframed is None else reframed).save(output, "JPEG", quality=96, subsampling=0)
         return output.getvalue()
