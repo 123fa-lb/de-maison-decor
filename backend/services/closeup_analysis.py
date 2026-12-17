@@ -309,7 +309,7 @@ def verify_candidate(client, types, images, cand, model):
         contents=[types.Content(role="user", parts=[
             types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
             types.Part.from_text(text=prompt)])],
-        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0),
+        config=types.GenerateContentConfig(response_mime_type="application/json"),
     )
     m = re.search(r"\{.*\}", str(getattr(response, "text", "") or ""), re.S)
     if not m:
@@ -342,8 +342,7 @@ def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=Fals
             model=model,
             contents=[types.Content(role="user",
                                     parts=list(ref_parts) + [types.Part.from_text(text=prompt)])],
-            config=types.GenerateContentConfig(response_mime_type="application/json",
-                                               temperature=0.2),
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
         )
         if detect_set or known_set:
             match = re.search(r"\{.*\}", getattr(response, "text", None) or "", re.S)

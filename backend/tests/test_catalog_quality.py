@@ -1,5 +1,6 @@
 """Regression coverage for generation, quality checks, usage, and image history."""
 
+import base64
 import json
 import os
 import unittest
@@ -7,7 +8,9 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
+from google import genai
 from google.genai import types
 from PIL import Image, ImageDraw
 
@@ -74,7 +77,7 @@ class CatalogQualityTests(unittest.TestCase):
         self.store.assert_not_called()
 
     def test_white_rejects_changed_parts_with_usage_record(self):
-        self.replies = [self.output, {"identity": False, "distinct": True, "view": True, "certain": True}]
+        self.replies = [self.output, {"identity": "fail", "distinct": "pass", "view": "pass"}]
 
         self.assert_rejected(self.submit("white", variation=2))
         self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 2)
@@ -86,7 +89,7 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertEqual(len(self.model_calls), 1)
 
     def test_white_checks_other_views_separately_from_originals(self):
-        self.replies = [self.output, {"identity": True, "distinct": True, "view": True, "certain": True}]
+        self.replies = [self.output, {"identity": "pass", "distinct": "pass", "view": "pass"}]
 
         response = self.submit("white", comparisons=[self.photo], variation=2)
         self.assertEqual(response.status_code, 200)
@@ -102,10 +105,10 @@ class CatalogQualityTests(unittest.TestCase):
             {"product_scope": "set", "visible_items": 2, "category": "generic", "image_index": 0,
              "box_2d": [330, 240, 560, 925]},
             self.output,
-            {"identity": True, "framing": False, "group": True, "certain": True},
+            {"identity": "pass", "framing": "fail", "group": "pass"},
         ]
-        with patch.dict(os.environ, {"DEMAISON_CLOSEUP_ANALYSIS": "1"}):
-            result = self.submit("closeup", source=product_photo("dimgray", set_photo=True), set_count="2")
+        with patch.dict(os.environ, {"DEMAISON_CLOSEUP_ANALYSIS": "1", "DEMAISON_PRODUCT_COUNT": "0"}):
+            result = self.submit("closeup", source=product_photo("dimgray", set_photo=True))
 
         self.assert_rejected(result)
         self.assertEqual(len(self.model_calls), 3)
@@ -116,31 +119,75 @@ class CatalogQualityTests(unittest.TestCase):
 
     def test_infographic_transcription_catches_typo_even_with_positive_flags(self):
         self.replies = [self.output, {
-            "identity": True, "spelling": True, "copy": True, "claims": True, "layout": True, "certain": True,
+            "identity": "pass", "spelling": "pass", "copy": "pass", "claims": "pass", "layout": "pass",
             "visible_text": "ONYX LAMP NATURAL FISFIURES",
         }]
 
         self.assert_rejected(self.submit("infographic", infographic_text="Onyx Lamp\nNatural Fissures"))
         self.assertEqual(self.model_calls[0]["config"].image_config.aspect_ratio, "1:1")
 
-    def test_inconclusive_review_cannot_archive(self):
-        self.replies = [self.output, {"certain": False}]
+    def test_uncertain_review_keeps_generated_result_available(self):
+        self.replies = [self.output, {"identity": "pass", "framing": "uncertain", "group": "pass"}]
 
+        response = self.submit("closeup")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["X-DeMaison-Review"], "review")
+        self.assertEqual(response.headers["X-DeMaison-QA"], "review_unavailable")
+        self.assertNotIn("X-DeMaison-Client-Message", response.headers)
+        self.assertEqual(response.headers["X-DeMaison-History"], "saved")
+        self.assertEqual(len(self.model_calls), 2)
+
+    def test_uncertainty_does_not_cancel_a_confirmed_defect(self):
+        self.replies = [self.output, {"identity": "fail", "framing": "uncertain", "group": "pass"}]
         self.assert_rejected(self.submit("closeup"))
 
+    def test_uses_current_model_and_keeps_image_if_review_returns_404(self):
+        requests = []
+
+        def provider(request):
+            model = request.url.path.split("/models/")[-1].split(":")[0]
+            requests.append((model, json.loads(request.content)["generationConfig"]))
+            if model == "gemini-2.5-flash-image":
+                return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [{
+                    "inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(self.output).decode()},
+                }]}}]})
+            return httpx.Response(404, json={"error": {"code": 404, "status": "NOT_FOUND"}})
+
+        client = genai.Client(api_key="offline-fixture", vertexai=False, http_options=types.HttpOptions(
+            httpx_client=httpx.Client(transport=httpx.MockTransport(provider)),
+        ))
+        self.connect.return_value = client
+        with patch.dict(os.environ, {"GEMINI_ANALYSIS_MODEL": "models/gemini-2.5-flash"}):
+            response = self.submit("white", variation=2)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["X-DeMaison-Review"], "review")
+        self.assertEqual(response.headers["X-DeMaison-History"], "saved")
+        self.assertEqual([model for model, _ in requests], ["gemini-2.5-flash-image", "gemini-3.5-flash-lite"])
+        review_config = requests[1][1]
+        self.assertNotIn("temperature", review_config)
+        self.assertEqual(review_config["responseJsonSchema"]["properties"]["view"]["enum"],
+                         ["pass", "fail", "uncertain"])
+
     def test_corrective_retry_requires_a_pass_and_counts_all_four_calls(self):
-        first = {"identity": False, "framing": False, "group": True, "certain": True}
-        second = {**first, "identity": True}
+        first = {"identity": "fail", "framing": "fail", "group": "pass"}
+        second = {**first, "identity": "pass"}
         self.replies = [self.output, first, self.output, second]
         with patch.dict(os.environ, {"DEMAISON_QA_RETRY": "1"}):
             self.assert_rejected(self.submit("closeup"))
         self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 4)
         self.assertIn("Move much closer", self.model_calls[2]["contents"][0].parts[-1].text)
 
+    def test_unavailable_retry_review_never_releases_original_confirmed_defect(self):
+        first = {"identity": "fail", "framing": "pass", "group": "pass"}
+        self.replies = [self.output, first, self.output, {}]
+        with patch.dict(os.environ, {"DEMAISON_QA_RETRY": "1"}):
+            self.assert_rejected(self.submit("closeup"))
+
     def test_default_corrective_retry_archives_only_the_passing_result(self):
-        first = {"identity": True, "framing": False, "group": True, "certain": True}
+        first = {"identity": "pass", "framing": "fail", "group": "pass"}
         improved = product_photo("sienna", (0, 85, 340, 300))
-        self.replies = [self.output, first, improved, {**first, "framing": True}]
+        self.replies = [self.output, first, improved, {**first, "framing": "pass"}]
         with patch.dict(os.environ):
             del os.environ["DEMAISON_QA_RETRY"]
             result = self.submit("closeup")
