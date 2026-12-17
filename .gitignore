@@ -27,6 +27,7 @@ history/
 storage/
 uploads/
 backend/data/generated_history/
+.maison-models/
 
 # Local backups and old installer folders
 *.bak

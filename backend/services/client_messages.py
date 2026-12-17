@@ -14,12 +14,8 @@ Three review states, sent as X-DeMaison-Review + X-DeMaison-Client-Message:
 import re
 
 READY = "Image created successfully. Ready for review."
-REVIEW = "Manual review recommended. Please check product details and image quality."
-NOT_VERIFIED = "Product details could not be verified. Please review the image."
-FAILED = "Quality check unsuccessful. Approval unavailable."
-GENERATION_FAILED = "Image generation could not be completed. Please try again."
+GENERATION_FAILED = "Image generation failed. Please try again."
 BUSY = "The server is busy finishing another image. Please try again in a moment."
-NOT_CONFIGURED = "Image generation is not available right now. Please contact the administrator."
 PLAIN_BACKGROUND = ("This photo could not be prepared automatically. Please use a product photo on a plain light "
                     "background and try again.")
 TOUCHING_SEPARATED = "Some products touched in the photo and were separated automatically. Please check the piece numbers."
@@ -36,17 +32,20 @@ def is_client_safe(text):
 
 
 def status(state, message=None, advisories=()):
-    """-> (state, message). Advisories (already client-safe sentences) are appended for 'ready'/'review'."""
+    """-> (state, message). Append client-safe advisories only for ready images."""
     if state not in STATES:
         state = "review"
-    base = message or {"ready": READY, "review": REVIEW, "failed": FAILED}[state]
-    extra = [a for a in advisories if a and is_client_safe(a)]
-    text = " ".join([base] + extra)
-    if not is_client_safe(text):
-        text = {"ready": READY, "review": REVIEW, "failed": FAILED}[state]
-    return state, text
+    if state == "review":
+        return state, ""
+    if state == "failed":
+        return state, GENERATION_FAILED
+    base = message if message and is_client_safe(message) else READY
+    extra = [advisory for advisory in advisories if advisory and is_client_safe(advisory)]
+    return state, " ".join([base] + extra)
 
 
 def headers(state, message):
-    ascii_msg = re.sub(r"[^\x20-\x7e]", "", message)[:240]
-    return {"X-DeMaison-Review": state, "X-DeMaison-Client-Message": ascii_msg}
+    headers = {"X-DeMaison-Review": state}
+    if message:
+        headers["X-DeMaison-Client-Message"] = re.sub(r"[^\x20-\x7e]", "", message)[:240]
+    return headers

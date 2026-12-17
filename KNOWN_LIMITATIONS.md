@@ -32,7 +32,7 @@
 
   Gemini can still occasionally add, merge or re-shape a piece, or misspell a word. **That is why every infographic is marked "Manual review recommended".** V5 does not paste cut-outs back, as you asked.
 - **No automatic retry.** A poor result needs a deliberate Regenerate click, which is one paid request.
-- **Multi-product dimension on Render needs a plain light background.** The heavy segmentation model is not used on Render, and a busy background gets "Please use a product photo on a plain light background." On Windows with rembg (`DEMAISON_LOW_MEMORY=0`) the V4 behaviour is unchanged.
+- **Multi-product dimension needs clearly separated products.** Render uses a compact local cut-out model for photos with busy backgrounds. If the pieces cannot be isolated reliably, use a product photo with a plain light background and space between pieces.
 - **The independent second detector** for dimension images is skipped on Render to save about 210 MB. The exact pixel audit (lines, labels, stray pixels, product coverage) still runs on every image.
 - **White Angle 1, local**:
   - It uses the photo's own camera angle. If your main photo is not a front view, upload a photo named for the angle you want (see GENERATION_BREAKDOWN.md).

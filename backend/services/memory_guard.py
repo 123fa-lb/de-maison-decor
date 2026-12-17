@@ -14,11 +14,9 @@ ROOT CAUSE OF THE PRODUCTION OUT-OF-MEMORY (see MEMORY_ANALYSIS.md)
     a single output pixel.
 
 WHAT THIS MODULE PROVIDES
-    low_memory_mode()   ON automatically on Render (RENDER=true) or with DEMAISON_LOW_MEMORY=1. In this mode the
-                        rembg / ONNX model is NEVER imported or downloaded; products are separated with the
-                        lightweight light-background method, and photos that need the heavy model get a clear,
-                        professional message (or, for single-product dimensions, the existing one-request
-                        white-background preparation).
+    low_memory_mode()   ON automatically on Render (RENDER=true) or with DEMAISON_LOW_MEMORY=1. Plain light
+                        backgrounds use the lightweight threshold method. Other photos use the bundled compact
+                        ONNX model without loading the rembg stack or its larger model.
     heavy_section()     only ONE heavy local image job at a time (DEMAISON_HEAVY_JOBS, default 1), so two
                         requests can never double the peak.
     log(stage, tag)     "[MAISON MEMORY] <tag> <stage> rss=..MB peak=..MB" lines in the backend log.
@@ -43,7 +41,7 @@ def low_memory_mode():
 
 
 def heavy_segmentation_allowed():
-    """rembg / ONNX may be used (never in low-memory mode)."""
+    """The full rembg stack may be used (never in low-memory mode)."""
     return not low_memory_mode()
 
 
@@ -143,4 +141,4 @@ def draft(src, limit, always=False):
 
 def rembg_loaded():
     """True when the heavy model stack has been imported in this process (diagnostics / tests)."""
-    return any(name == "rembg" or name.startswith("rembg.") or name == "onnxruntime" for name in sys.modules)
+    return "rembg" in sys.modules

@@ -61,3 +61,35 @@ Follow "Pending real-world tests" in `KNOWN_LIMITATIONS.md`.
 1. Add the variables in `RENDER_ENVIRONMENT.md`.
 2. Deploy yourself; nothing was pushed or deployed for you.
 3. Verify memory as described in `MEMORY_ANALYSIS.md` §6.
+
+
+## Studio workflow fixes on the existing deployment
+
+Keep the Render backend and Vercel frontend on the same revision. The backend uses
+the existing `MONGODB_URI` and `MONGODB_DB_NAME` for sign-in, generated images
+and usage. Its MongoDB user needs read/write and index access for that database.
+New images are stored in the `generated_images` GridFS bucket for 30 days.
+Existing disk history is readable while the files are present. Copy any files
+you need to retain before redeploying a Free Render instance.
+
+Use `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) as a secret on Render. Set
+`GEMINI_IMAGE_MODEL` only when using a different image-capable model. Provider
+usage is recorded in `image_usage`. The report displays usage from generation
+responses, and links to AI Studio for the actual prepaid balance.
+
+
+### White angles and Dimension
+
+The full set uses one photo per SKU. Supplied White angles are cleaned
+locally. Gemini generates the missing camera angles, and the backend
+fits those images on a white square canvas. Gemini also generates
+Lifestyle, Infographic and Close-up. Both Dimension modes use the local
+renderer and entered measurements.
+
+
+### Close-ups of product sets
+
+Choose Close-up for the SKU holding the reference photos. The studio checks
+whether the photos show a set and uses a grouped macro composition when
+several pieces are visible together. The multi-item measurements checkbox
+controls Dimension images.

@@ -109,11 +109,10 @@ def _straighten(cutout):
     )
 
 
-def _light_cutout_png(source):
-    """DEMAISON_MEMORY_V5: low-memory cut-out (plain light backgrounds only) - no model, no download."""
-    from backend.services.multi_item_dimensions import light_cutout, LowMemoryCutoutUnavailable
+def _local_cutout(source):
+    from backend.services.multi_item_dimensions import low_memory_cutout, LowMemoryCutoutUnavailable
     try:
-        return light_cutout(source)
+        return low_memory_cutout(source)
     except LowMemoryCutoutUnavailable:
         raise ValueError("Please use a product photo on a plain light background.")
 
@@ -131,7 +130,7 @@ def process_white(image):
         )
 
         if memory_guard.low_memory_mode():
-            cutout = _light_cutout_png(source)
+            cutout = _local_cutout(source)
         else:
             import colorama.win32
             colorama.win32.winapi_test = lambda: False

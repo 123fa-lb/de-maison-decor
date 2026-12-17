@@ -49,6 +49,7 @@ class CountResult:
     reason: str = ""
     pieces: list = field(default_factory=list)   # left->right: {"box": [l,t,r,b] 0..1, "rel_height", "rel_width"}
     seller_count: int = 0
+    cropped_set: bool = False          # clear separate pieces, some cut off by the frame
 
     @property
     def is_set(self):
@@ -117,11 +118,12 @@ def _merged_suspects(infos):
     return out
 
 
-def analyse(image_bytes, note="", segmenter=None, stated_count=0):
+def analyse(image_bytes, note="", segmenter=None, stated_count=0, *, allow_cropped=False):
     """
     -> CountResult. Local only; never raises.
     stated_count: number of items the seller entered elsewhere (e.g. the multi-item list), 0 = unknown;
     otherwise a number in the notes ("set of 4") is used.
+    allow_cropped: preserve evidence of a set for close-ups while leaving its exact count unconfirmed.
     """
     stated = _stated(stated_count, note)
     try:
@@ -138,9 +140,14 @@ def analyse(image_bytes, note="", segmenter=None, stated_count=0):
         if segmenter is not None:
             rgba = segmenter(image)
         else:
-            # DEMAISON_PRODUCT_PROTECTION_V4: rembg, or (plain light background) the local threshold cut-out
-            from backend.services.dimension_local import cutout
-            rgba, _ = cutout(image)
+            from backend.services.dimension_local import CutoutUnavailable, cutout, threshold_cutout
+            try:
+                rgba, _ = cutout(image)
+            except CutoutUnavailable:
+                if not allow_cropped:
+                    raise
+                # Cropped pieces can cross the stricter cut-out border while the wider border is still light.
+                rgba = threshold_cutout(image)
         pieces, _, _ = mid.detect_pieces(rgba)
         # DEMAISON_TOUCHING_SPLIT_V4: the seller's item count says more products than separate shapes were found;
         # touching products are separated along their narrow contact - accepted only if EXACTLY that count results.
@@ -186,6 +193,7 @@ def analyse(image_bytes, note="", segmenter=None, stated_count=0):
     if any(b[0] <= EDGE_MARGIN or b[1] <= EDGE_MARGIN or b[2] >= 1 - EDGE_MARGIN or b[3] >= 1 - EDGE_MARGIN
            for b in (i["box"] for i in out)):
         result.reason = "a product touches the photo edge (it may be cropped)"
+        result.cropped_set = allow_cropped and result.count >= 2 and stated in (0, result.count)
         return result
     if stated and stated != len(pieces):
         result.reason = (f"the seller notes say {stated} but {len(pieces)} separate product(s) were detected "

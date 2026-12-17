@@ -34,7 +34,7 @@ def database():
                 uri = os.environ.get('MONGODB_URI')
                 if not uri:
                     raise RuntimeError('MONGODB_URI is missing from .env')
-                _client = MongoClient(uri, serverSelectionTimeoutMS=7000)
+                _client = MongoClient(uri, serverSelectionTimeoutMS=5000, timeoutMS=7000)
     return _client[os.getenv('MONGODB_DB_NAME', 'de_maison_decor')]
 
 
@@ -80,7 +80,7 @@ def current_user(request: Request):
             return None
         user = database().users.find_one({'username': payload['sub'], 'active': True, 'role': 'client'})
         return user
-    except (jwt.PyJWTError, PyMongoError, ValueError, TypeError):
+    except (jwt.PyJWTError, ValueError, TypeError):
         return None
 
 
@@ -130,7 +130,10 @@ async def login(request: Request):
 
 @router.get('/me')
 def me(request: Request):
-    user = current_user(request)
+    try:
+        user = current_user(request)
+    except (PyMongoError, RuntimeError):
+        return response_error(503, "Authentication service unavailable")
     if not user:
         return response_error(401, 'Not authenticated')
     return JSONResponse({'authenticated': True, 'username': user['username']}, headers={'Cache-Control': 'no-store'})
@@ -145,7 +148,7 @@ async def logout(request: Request):
     if token:
         try:
             payload = jwt.decode(token, secret(), algorithms=['HS256'])
-            database().sessions.delete_one({'_id': hashlib.sha256(payload['jti'].encode()).hexdigest()})
+            await run_in_threadpool(database().sessions.delete_one, {'_id': hashlib.sha256(payload['jti'].encode()).hexdigest()})
         except (jwt.PyJWTError, PyMongoError, KeyError, RuntimeError):
             pass
     response = JSONResponse({'success': True}, headers={'Cache-Control': 'no-store'})
@@ -163,6 +166,10 @@ async def protect_api(request: Request, call_next):
         origin = request.headers.get('origin', '').rstrip('/')
         if origin not in allowed_origins():
             return response_error(403, 'Request origin not allowed')
-    if not await run_in_threadpool(current_user, request):
+    try:
+        user = await run_in_threadpool(current_user, request)
+    except (PyMongoError, RuntimeError):
+        return response_error(503, 'Authentication service unavailable')
+    if not user:
         return response_error(401, 'Login required')
     return await call_next(request)

@@ -9,26 +9,27 @@ import DeMaisonReport from './DeMaisonReport';
 import GeneratedHistory from './GeneratedHistory';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { UploadCloud, ImagePlus, FolderOpen, FileArchive, Package, ChevronRight, ArrowLeft, Plus, Minus, Download, Check, RefreshCw, BarChart3, Wallet, Layers3, AlertCircle, X, Search, ShieldCheck, Sparkles } from 'lucide-react';
+import { UploadCloud, ImagePlus, FolderOpen, FileArchive, Package, ChevronRight, ArrowLeft, Plus, Minus, Download, Check, RefreshCw, BarChart3, Layers, AlertCircle, X, Search, ShieldCheck, Sparkles } from 'lucide-react';
 import './index.css';
 
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+const WHITE_VIEW_LIMIT = 4;
 const CATEGORIES = [
   { key: 'white', title: 'White Background' }, { key: 'lifestyle', title: 'Lifestyle' },
   { key: 'infographic', title: 'Infographic' }, { key: 'dimension', title: 'Dimension' },
   { key: 'closeup', title: 'Close-up' },
 ];
 const blankCounts = () => Object.fromEntries(CATEGORIES.map(c => [c.key, 0]));
+const skuFromFilename = name => name.replace(/\.[^.]+$/, '');
 const imgFile = name => /\.(jpe?g|png|webp)$/i.test(name) && !/(^|\/)(\.|__MACOSX)/.test(name);
 const clean = name => String(name || 'Product').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || 'Product';
-const display = value => Number(value || 0).toLocaleString('en-IN');
-const readSaved = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 function imageURL(blob) { return URL.createObjectURL(blob); }
 function FileThumb({ file }) {
   const [url, setUrl] = useState('');
   useEffect(() => { if (!file) return; const u = imageURL(file); setUrl(u); return () => URL.revokeObjectURL(u); }, [file]);
   return url ? <img className="thumb" src={url} alt={file.name} /> : null;
 }
+const IMAGE_GENERATION_FAILED = 'Image generation failed. Please try again.';
 function ErrorText({ value }) { return value ? <div className="error"><AlertCircle size={16} /> {value}</div> : null; }
 
 // Read nested folders dropped from Chrome/Edge File Explorer. The relative path is retained.
@@ -66,9 +67,7 @@ function groupedProducts(entries, type) {
   const valid = entries.filter(item => imgFile(item.file.name));
   const paths = valid.map(item => item.path.replace(/\\/g, '/').split('/').filter(Boolean));
   const tops = new Set(paths.map(parts => parts[0]));
-  const seconds = new Set(paths.filter(parts => parts.length >= 3).map(parts => parts[1]));
   // Accept "Collection/SKU/photos", "SKU/photos", or one SKU folder.
-  const rootName = paths[0]?.[0] || '';
   const stripCollectionRoot = type !== 'single' && tops.size === 1 &&
     paths.some(parts => parts.length >= 3) &&
     !paths.some(parts => parts.length === 2);
@@ -76,7 +75,7 @@ function groupedProducts(entries, type) {
   for (let i = 0; i < valid.length; i++) {
     const item = valid[i];
     const parts = paths[i];
-    const sku = type === 'single' ? item.file.name.replace(/\.[^.]+$/, '')
+    const sku = type === 'single' || parts.length === 1 ? skuFromFilename(item.file.name)
       : stripCollectionRoot ? (parts[1] || parts[0]) : parts[0];
     const key = clean(sku);
     if (!groups.has(key)) groups.set(key, {
@@ -100,9 +99,46 @@ const authFetch = async (url, options = {}) => {
     if (e.name === 'AbortError') throw new Error('The server took too long to respond. Please try again in a moment.');
     throw new Error('Could not reach the server. Please check your connection and try again.');
   } finally { clearTimeout(timer); }
-  if (response.status === 401) window.dispatchEvent(new Event('maison-auth-expired'));
+  if (response.status === 401) {
+    window.dispatchEvent(new Event('maison-auth-expired'));
+    const error = new Error('Session expired. Please sign in again.');
+    error.sessionExpired = true;
+    throw error;
+  }
   return response;
 };
+
+// DEMAISON_WHITE_VIEWS_V5: angle 1 front, 2 three-quarter, 3 side, 4 top (file names may say which).
+function angleRank(f) {
+  const name = f.name.toLowerCase().replace(/\.[^.]+$/, '').replace(/[._-]+/g, ' ');
+  if (/\bfront\b|^0?1(?: |$)/.test(name)) return 1;
+  if (/\bthree\s?quarter\b|\b45\s?(deg|degree)s?\b|\b45°|\bangle[d]? 0?2\b|^0?2(?: |$)/.test(name)) return 2;
+  if (/\b(side|profile)\b|\bangle[d]? 0?3\b|^0?3(?: |$)/.test(name)) return 3;
+  if (/\b(top|overhead|above)\b|\bangle[d]? 0?4\b|^0?4(?: |$)/.test(name)) return 4;
+  if (/\bangle[d]?\b/.test(name)) return 2;
+  return 99;
+}
+function rankFiles(files) {
+  return [...files].sort((a, b) => angleRank(a) - angleRank(b));
+}
+
+function uploadedWhiteView(files, number) {
+  const named = files.length > 1 && files.find(file => angleRank(file) === number);
+  if (named) return { file: named, source: 'named' };
+  // A single upload is the hero even when its filename resembles an angle.
+  const primary = number === 1 && files.find(file => files.length === 1 || angleRank(file) === 99);
+  return primary ? { file: primary, source: 'primary' } : null;
+}
+
+function providerImageCount(products) {
+  return products.reduce((count, { files, counts }) => {
+    let generatedWhite = 0;
+    for (let number = 1; number <= counts.white; number++) {
+      if (!uploadedWhiteView(files, number)) generatedWhite++;
+    }
+    return count + generatedWhite + counts.lifestyle + counts.infographic + counts.closeup;
+  }, 0);
+}
 
 function StudioApp({ onLogout }) {
   const imageRef = useRef(null), folderRef = useRef(null), zipRef = useRef(null);
@@ -112,9 +148,9 @@ function StudioApp({ onLogout }) {
   const [query, setQuery] = useState(''), [uploading, setUploading] = useState(false), [dragging, setDragging] = useState(false);
   const [working, setWorking] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [usage, setUsage] = useState({}), [usageHistory, setUsageHistory] = useState(() => readSaved('dmd_usage_report_v1', []));
-  const [balance, setBalance] = useState(() => readSaved('dmd_balance_v1', { amount: '', date: '' }));
-  const [balanceEdit, setBalanceEdit] = useState(''), [confirm, setConfirm] = useState(false);
+  const [failedJobs, setFailedJobs] = useState([]);
+  const [confirm, setConfirm] = useState(null);
+  const [notStarted, setNotStarted] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [piecePreview, setPiecePreview] = useState({ productId: '', url: '', busy: false }); // DEMAISON_MULTI_ITEM_DIMENSIONS_V1
   const selected = products.filter(p => p.selected);
@@ -122,16 +158,26 @@ function StudioApp({ onLogout }) {
   const approved = results.filter(r => r.approved);
   const completed = progress.total > 0 && progress.done === progress.total && !working;
   const visible = useMemo(() => products.filter(p => p.sku.toLowerCase().includes(query.toLowerCase())), [products, query]);
-  async function refreshUsage() { try { const r = await authFetch(`${API}/api/maison/usage`); if (!r.ok) throw Error(); setUsage(await r.json()); } catch { setUsage(old => ({ ...old, offline: true })); } }
-  useEffect(() => { refreshUsage(); }, []);
-  useEffect(() => { localStorage.setItem('dmd_usage_report_v1', JSON.stringify(usageHistory)); }, [usageHistory]);
-  useEffect(() => { localStorage.setItem('dmd_balance_v1', JSON.stringify(balance)); }, [balance]);
-  useEffect(() => () => { results.forEach(r => URL.revokeObjectURL(r.url)); }, []);
+  const liveUrls = useRef(new Set());
+  const batchImagesRef = useRef(null);
+  function resultUrl(blob) {
+    const url = imageURL(blob);
+    liveUrls.current.add(url);
+    return url;
+  }
+  function releaseUrl(url) {
+    URL.revokeObjectURL(url);
+    liveUrls.current.delete(url);
+  }
+  useEffect(() => {
+    const urls = liveUrls.current;
+    return () => { urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); };
+  }, []);
   function configure(entries, type, label) {
     const ps = groupedProducts(entries, type);
     if (!ps.length) throw new Error('No JPG, PNG or WEBP images found.');
-    results.forEach(r => URL.revokeObjectURL(r.url));
-    setProducts(ps); setResults([]); setProgress({ done: 0, total: 0 }); setBatchName(label || 'Product Collection');
+    results.forEach(r => releaseUrl(r.url));
+    setProducts(ps); setResults([]); setFailedJobs([]); setProgress({ done: 0, total: 0 }); setBatchName(label || 'Product Collection');
     setPage('create'); setStep(2); setMessage(`${ps.length} SKU${ps.length === 1 ? '' : 's'} imported.`);
   }
   async function handleImport(files, type, items) {
@@ -149,11 +195,24 @@ function StudioApp({ onLogout }) {
     finally { setUploading(false); }
   }
   function patch(id, data) { setProducts(prev => prev.map(p => p.id === id ? { ...p, ...data } : p)); }
-  function quantity(id, key, delta) { setProducts(prev => prev.map(p => p.id === id ? { ...p, counts: { ...p.counts, [key]: Math.max(0, Math.min(30, p.counts[key] + delta)) } } : p)); }
-  function applyPreset(type) { const counts = type === 'A' ? { white: 4, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 } : { white: 4, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 }; setProducts(prev => prev.map(p => p.selected ? { ...p, counts: { ...counts } } : p)); }
+  function quantity(id, key, delta) {
+    setProducts(prev => prev.map(p => {
+      if (p.id !== id) return p;
+      const count = Math.max(0, p.counts[key] + delta);
+      const nextCount = key === 'white' ? Math.min(WHITE_VIEW_LIMIT, count) : count;
+      return { ...p, counts: { ...p.counts, [key]: nextCount } };
+    }));
+  }
+  function applyPreset() {
+    const fullSet = { white: WHITE_VIEW_LIMIT, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 };
+    setProducts(prev => prev.map(p => p.selected ? {
+      ...p,
+      counts: { ...fullSet },
+    } : p));
+  }
   // DEMAISON_MULTI_ITEM_DIMENSIONS_V1: optional per-item measurements; the single-product flow is unchanged.
   const blankItem = () => ({ id: crypto.randomUUID(), name: '', length: '', width: '', height: '', unit: 'cm', piece: '' });
-  const itemsPayload = items => items.map(({ id, ...rest }) => ({ ...rest, name: rest.name.trim() }));
+  const itemsPayload = items => items.map(({ id: _id, ...rest }) => ({ ...rest, name: rest.name.trim() }));
   function multiItemIssue(p) {
     const items = p.items || [];
     if (items.length < 2) return `SKU ${p.sku}: multi-item mode needs at least 2 items.`;
@@ -213,18 +272,6 @@ function StudioApp({ onLogout }) {
     return '';
   }
 
-  // DEMAISON_WHITE_VIEWS_V5: angle 1 front, 2 three-quarter, 3 side, 4 top (file names may say which).
-  function angleRank(f) {
-    const n = f.name.toLowerCase();
-    if (/front|^1[._ -]/.test(n)) return 1;
-    if (/three.?quarter|45.?deg|angled?|^2[._ -]/.test(n)) return 2;
-    if (/side|profile|^3[._ -]/.test(n)) return 3;
-    if (/top|overhead|^4[._ -]/.test(n)) return 4;
-    return 99;
-  }
-  function rankFiles(files) {
-    return [...files].sort((a, b) => angleRank(a) - angleRank(b));
-  }
   async function previewPieces(p) {
     setPiecePreview(old => ({ ...old, busy: true })); setError('');
     try {
@@ -239,14 +286,15 @@ function StudioApp({ onLogout }) {
     } catch (e) { setError(e.message); setPiecePreview(old => ({ ...old, busy: false })); }
   }
   async function requestImage(p, type, number, opts = {}) {
-    // DEMAISON_CLIENT_FINAL_V10: front / side / top / three-quarter order.
     const form = new FormData();
     const ranked = rankFiles(p.files);
-    // V11.2: prefer a matching supplied angle, but accept just one photo.
-    const named = type === 'white' ? ranked.find(f => angleRank(f) === number) : undefined;
-    const preferred = named || ranked[0];
-    // "named": this photo already shows the requested angle; "primary": the main photo for angle 1.
-    const angleSource = type !== 'white' ? '' : named ? 'named' : number === 1 ? 'primary' : '';
+    const uploadedView = type === 'white' ? uploadedWhiteView(ranked, number) : null;
+    const preferred = uploadedView?.file || ranked[0];
+    if (type === 'white') {
+      form.append('angle_source', uploadedView?.source || 'generated');
+      const referenceAngle = ranked.length > 1 && preferred ? angleRank(preferred) : 99;
+      if (referenceAngle !== 99) form.append('reference_angle', String(referenceAngle));
+    }
     const sourceFiles = preferred ? [preferred, ...ranked.filter(f => f !== preferred)] : [];
     sourceFiles.slice(0, 6).forEach(f => form.append('files', f, f.name));
     // DEMAISON_CUSTOM_INFOGRAPHIC_COLOR_V1: use existing backend note field only.
@@ -261,10 +309,10 @@ function StudioApp({ onLogout }) {
     form.append('category', type); form.append('sku', p.sku); form.append('note', type === 'dimension' && p.multiItem ? [p.dimensionNote, combinedNote].filter(Boolean).join('\n') : combinedNote);
     ['width', 'height', 'depth', 'diameter', 'unit'].forEach(k => form.append(k, p.dimensions[k] || (k === 'unit' ? 'cm' : '')));
     form.append('variation', String(number));
+    if (opts.regeneration) form.append('regeneration', 'true');
     if (type === 'dimension' && p.multiItem) form.append('items_json', JSON.stringify(itemsPayload(p.items || [])));
     if (type === 'infographic') form.append('infographic_theme', p.infographicTheme || 'lifestyle'); // DEMAISON_INFOGRAPHIC_THEMES_V1
     if (type === 'infographic') form.append('infographic_text', p.infographicText || '');
-    if (angleSource) form.append('angle_source', angleSource);
     // DEMAISON_INFOGRAPHIC_DESIGNS_V3: design number - Generate starts at the chosen type (image N -> N-1), every
     // Regenerate sends the next number, so each click is ONE new, structurally different design.
     if (type === 'infographic') form.append('infographic_design', String(opts.designIndex ?? (number - 1)));
@@ -275,80 +323,130 @@ function StudioApp({ onLogout }) {
       form.append('item_names', JSON.stringify(setItems.map(i => i.name))); // DEMAISON_IDENTITY_V5
     }
     const r = await authFetch(`${API}/api/studio/generate`, { method: 'POST', body: form });
-    if (!r.ok) {
-      const detail = await r.json().catch(() => ({}));
-      if ((r.status === 422 || r.status === 503) && type === 'dimension' && p.multiItem && detail.detail && detail.detail.message) throw new Error(`${p.sku} multi-item dimensions: ${detail.detail.message}`);
-      // Seller-correctable 422 (e.g. an invalid dimension value): show the server's message, no credits were used.
-      if (r.status === 422 && typeof detail.detail === 'string' && detail.detail) throw new Error(`${p.sku} ${type}: ${detail.detail}`);
-      if (r.status === 422 && detail.detail && detail.detail.message) throw new Error(`${p.sku} ${type}: ${detail.detail.message}`);
-      throw new Error(`${p.sku} ${type}: Image generation could not be completed. Please try again.`);
+    if (!r.ok || !r.headers.get('Content-Type')?.startsWith('image/')) {
+      throw new Error(IMAGE_GENERATION_FAILED);
     }
     const out = await r.blob();
-    // DEMAISON_CLIENT_MESSAGES_V5: ready | review | failed + a professional message (no technical details).
-    const review = r.headers.get('X-DeMaison-Review') || '';
-    const clientMessage = r.headers.get('X-DeMaison-Client-Message') || '';
-    if (review === 'review') out.maisonWarning = clientMessage || 'Manual review recommended. Please check product details and image quality.';
-    const verified = r.headers.get('X-DeMaison-Dimension-Verified'); // dimension: passed | failed | unavailable
+    const verified = r.headers.get('X-DeMaison-Dimension-Verified');
     if (verified) out.maisonVerification = verified;
-    if (review === 'failed') { out.maisonVerification = 'failed'; out.maisonWarning = clientMessage; }
+    if (r.headers.get('X-DeMaison-Review') === 'failed') out.maisonVerification = 'failed';
     const design = r.headers.get('X-DeMaison-Infographic-Design'); // "index;family;variant"
     if (design) out.maisonDesign = design;
+    if (r.headers.get('X-DeMaison-History') === 'unavailable') {
+      out.maisonWarning = 'Could not save to Generated Images. Download this image to keep a copy.';
+    }
     return out;
   }
-  async function composeFromWhite(p, type, heroBlob) {
-    // DEMAISON_CLIENT_FINAL_V10: local composition, no image credits.
-    const form = new FormData();
-    form.append('file', heroBlob, 'source.jpg');
-    form.append('category', type);
-    form.append('sku', p.sku);
-    ['width', 'height', 'depth', 'unit'].forEach(k => form.append(k, p.dimensions[k] || (k === 'unit' ? 'cm' : '')));
-    const r = await authFetch(`${API}/api/studio/compose-local`, { method: 'POST', body: form });
-    if (!r.ok) throw new Error(`${p.sku} ${type}: Image generation could not be completed. Please try again.`);
-    return r.blob();
+  function makeResult(p, category, number, blob, designIndex, id = crypto.randomUUID()) {
+    return {
+      id, productId: p.id, sku: p.sku, category: category.key, categoryTitle: category.title, number,
+      blob, url: resultUrl(blob), approved: false, warning: blob.maisonWarning || '',
+      verification: blob.maisonVerification || '', designIndex, design: blob.maisonDesign || '',
+    };
+  }
+
+  async function prepareGeneration() {
+    const problem = validate();
+    if (problem) { setError(problem); return; }
+    setError('');
+    const providerImages = providerImageCount(selected);
+    const pending = { products: selected, total, checking: providerImages > 0, unavailable: 0 };
+    setConfirm(pending);
+    if (!pending.checking) return;
+
+    try {
+      const response = await authFetch(`${API}/api/studio/generation-availability`);
+      // A frontend can deploy before the backend that exposes this check.
+      const availability = response.status === 404 ? {} : await response.json();
+      if (!response.ok && response.status !== 404) throw new Error('Availability check failed');
+      setConfirm(current => current === pending ? {
+        ...pending, checking: false, unavailable: availability.image_provider_configured === false ? providerImages : 0,
+      } : current);
+    } catch (err) {
+      if (!err.sessionExpired) {
+        setConfirm(current => current === pending ? {
+          ...pending, checking: false, error: 'Image creation is temporarily unavailable. Please try again.',
+        } : current);
+      }
+    }
   }
 
   async function generate() {
-    const problem = validate(); if (problem) { setError(problem); setConfirm(false); setStep(2); return; }
-    setConfirm(false); setWorking(true); setStep(3); setError(''); setResults([]); setProgress({ done: 0, total });
-    const made = []; const log = []; let done = 0;
-    generationLoop: for (const p of selected) for (const cat of [...CATEGORIES].sort((a,b) =>
-      ({white:1,dimension:2,infographic:3,closeup:4,lifestyle:5}[a.key] || 99) -
-      ({white:1,dimension:2,infographic:3,closeup:4,lifestyle:5}[b.key] || 99))) for (let i = 1; i <= p.counts[cat.key]; i++) {
-      setMessage(`${p.sku} · ${cat.title} · ${i}/${p.counts[cat.key]}`);
-      const before = await authFetch(`${API}/api/maison/usage`).then(r => r.ok ? r.json() : null).catch(() => null);
-      let success = false;
-      try {
-        const blob = await requestImage(p, cat.key, i);
-        const item = { id: crypto.randomUUID(), productId: p.id, sku: p.sku, category: cat.key, categoryTitle: cat.title, number: i, blob, url: imageURL(blob), approved: false, warning: blob.maisonWarning || '', verification: blob.maisonVerification || '', designIndex: cat.key === 'infographic' ? i - 1 : undefined, design: blob.maisonDesign || '' };
-        made.push(item); setResults([...made]); window.dispatchEvent(new Event('maison-history-updated')); success = blob.maisonVerification !== 'failed';
-      } catch (e) { log.push(`${p.sku} / ${cat.title}: ${e.message}`); setError(log.join(' | ')); break generationLoop; }
-      const after = await authFetch(`${API}/api/maison/usage`).then(r => r.ok ? r.json() : null).catch(() => null);
-      const row = { id: crypto.randomUUID(), date: new Date().toLocaleString(), sku: p.sku, category: cat.title, image: i, success,
-        requests: before && after ? Math.max(0, (after.requests || 0) - (before.requests || 0)) : null,
-        inputTokens: before && after ? Math.max(0, (after.input_tokens || 0) - (before.input_tokens || 0)) : null,
-        outputTokens: before && after ? Math.max(0, (after.output_tokens || 0) - (before.output_tokens || 0)) : null };
-      setUsageHistory(prev => [row, ...prev].slice(0, 2000)); done++; setProgress({ done, total });
+    if (working || !confirm || confirm.checking || confirm.error) return;
+    const { products: batchProducts, total: requested, unavailable } = confirm;
+    const batchTotal = requested - unavailable;
+    if (!batchTotal) return;
+    setConfirm(null); setWorking(true); setStep(3); setError(''); setFailedJobs([]); setNotStarted(unavailable);
+    results.forEach(r => releaseUrl(r.url));
+    setResults([]); setProgress({ done: 0, total: batchTotal });
+    const made = [];
+    const failures = [];
+    const order = unavailable ? ['white', 'dimension'] : ['white', 'dimension', 'infographic', 'closeup', 'lifestyle'];
+    let done = 0;
+    try {
+      for (const p of batchProducts) for (const key of order) {
+        const category = CATEGORIES.find(c => c.key === key);
+        for (let number = 1; number <= p.counts[key]; number++) {
+          if (unavailable && key === 'white' && !uploadedWhiteView(p.files, number)) continue;
+          setMessage([p.sku, category.title, number + '/' + p.counts[key]].join(' · '));
+          try {
+            const blob = await requestImage(p, key, number);
+            made.push(makeResult(p, category, number, blob, key === 'infographic' ? number - 1 : undefined));
+            setResults([...made]);
+            window.dispatchEvent(new Event('maison-history-updated'));
+          } catch (err) {
+            failures.push({ id: crypto.randomUUID(), productId: p.id, sku: p.sku, category, number });
+            setFailedJobs([...failures]);
+            if (err.sessionExpired) return;
+          } finally {
+            done++;
+            setProgress({ done, total: batchTotal });
+          }
+        }
+      }
+    } finally {
+      setWorking(false); setStep(4);
+      setMessage(made.length + ' images created. ' + failures.length + ' failed.');
     }
-    setWorking(false); setStep(4); setMessage(`${made.length} images created. ${log.length} failed. Review before export.`); refreshUsage();
   }
-  async function regenerate(item) {
-    if (working) return; const p = products.find(p => p.id === item.productId); if (!p) return;
+
+  async function retryFailed(job) {
+    if (working) return;
+    const p = products.find(product => product.id === job.productId);
+    if (!p) return;
     setWorking(true); setError('');
-    const before = await authFetch(`${API}/api/maison/usage`).then(r => r.ok ? r.json() : null).catch(() => null);
-    let success = false;
-    // DEMAISON_INFOGRAPHIC_DESIGNS_V3: an infographic regeneration asks for the NEXT design (one image per click).
-    const nextDesign = item.category === 'infographic' ? (item.designIndex ?? item.number - 1) + 1 : undefined;
-    try { const blob = await requestImage(p, item.category, item.number, { designIndex: nextDesign }); const url = imageURL(blob);
-      setResults(old => old.map(r => r.id === item.id ? { ...r, blob, url, approved: false, warning: blob.maisonWarning || '', verification: blob.maisonVerification || '', designIndex: nextDesign, design: blob.maisonDesign || '' } : r));
-      // Keep old URL alive until after state change so displayed image does not flash.
-      setTimeout(() => URL.revokeObjectURL(item.url), 1000); success = blob.maisonVerification !== 'failed';
-    } catch (e) { setError(e.message); }
-    const after = await authFetch(`${API}/api/maison/usage`).then(r => r.ok ? r.json() : null).catch(() => null);
-    setUsageHistory(prev => [{ id: crypto.randomUUID(), date: new Date().toLocaleString(), sku: p.sku, category: item.categoryTitle + ' (retry)', image: item.number, success,
-      requests: before && after ? Math.max(0, (after.requests || 0) - (before.requests || 0)) : null,
-      inputTokens: before && after ? Math.max(0, (after.input_tokens || 0) - (before.input_tokens || 0)) : null,
-      outputTokens: before && after ? Math.max(0, (after.output_tokens || 0) - (before.output_tokens || 0)) : null }, ...prev].slice(0, 2000));
-    setWorking(false); refreshUsage();
+    try {
+      const designIndex = job.category.key === 'infographic' ? job.number - 1 : undefined;
+      const blob = await requestImage(p, job.category.key, job.number, { designIndex, regeneration: true });
+      const item = makeResult(p, job.category, job.number, blob, designIndex, job.id);
+      setResults(old => [...old, item]);
+      setFailedJobs(old => old.filter(failed => failed.id !== job.id));
+      window.dispatchEvent(new Event('maison-history-updated'));
+    } catch {
+      // Leave the failed image available for another retry.
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function regenerate(item) {
+    if (working) return;
+    const p = products.find(product => product.id === item.productId);
+    if (!p) return;
+    setWorking(true); setError('');
+    const category = CATEGORIES.find(c => c.key === item.category);
+    const designIndex = item.category === 'infographic' ? (item.designIndex ?? item.number - 1) + 1 : undefined;
+    try {
+      const blob = await requestImage(p, item.category, item.number, { designIndex, regeneration: true });
+      const updated = makeResult(p, category, item.number, blob, designIndex, item.id);
+      setResults(old => old.map(r => r.id === item.id ? updated : r));
+      setTimeout(() => releaseUrl(item.url), 1000);
+      window.dispatchEvent(new Event('maison-history-updated'));
+    } catch (err) {
+      if (!err.sessionExpired) setError(IMAGE_GENERATION_FAILED);
+    } finally {
+      setWorking(false);
+    }
   }
   function downloadOne(item) { const a = document.createElement('a'); a.href = item.url; a.download = `${clean(item.sku)}_${item.category}_${String(item.number).padStart(2, '0')}.jpg`; a.click(); }
   async function exportZip() {
@@ -372,7 +470,7 @@ function StudioApp({ onLogout }) {
       <div className="brand"><img src="/de-maison-logo.png" alt="De Maison Decor logo" /><div><strong>DE MAISON DECOR</strong><small>IMAGE CREATION</small></div></div>
       <div className="nav-label">WORKSPACE</div>
       <button className={`nav ${page === 'create' ? 'active' : ''}`} onClick={() => setPage('create')}><ImagePlus size={18} /> Image Creation</button>
-      <button className={`nav ${page === 'usage' ? 'active' : ''}`} onClick={() => { setPage('usage'); refreshUsage(); }}><BarChart3 size={18} /> Credits & Report</button>
+      <button className={`nav ${page === 'usage' ? 'active' : ''}`} onClick={() => setPage('usage')}><BarChart3 size={18} /> Credits & Report</button>
       <button type="button" className={`nav ${page === 'history' ? 'active' : ''}`} onClick={() => setPage('history')}>▧ &nbsp; Generated Images</button>
       <button type="button" className="ma-logout" onClick={onLogout} aria-label="Log out of De Maison Decor"><span aria-hidden="true">↪</span> Logout</button>
     </aside>
@@ -383,14 +481,29 @@ function StudioApp({ onLogout }) {
         {page === 'history' ? <GeneratedHistory /> : page === 'usage' ? <DeMaisonReport /> : <>
           <div className="stepbar"><span className={step >= 1 ? 'on' : ''}>01 Upload</span><ChevronRight size={15} /><span className={step >= 2 ? 'on' : ''}>02 Configure</span><ChevronRight size={15} /><span className={step >= 3 ? 'on' : ''}>03 Create</span><ChevronRight size={15} /><span className={step >= 4 ? 'on' : ''}>04 Download</span></div>
           {step === 1 && <div className="upload-layout">
-            <section className="panel"><div className="section-kicker">SINGLE PRODUCT</div><h2>One image</h2><p>Upload one product photo to request the full 8-image set. Additional angles are optional.</p><button className="upload-single" disabled={uploading} onClick={() => imageRef.current?.click()}><ImagePlus size={27} /><span>Choose product image</span><small>JPG, PNG or WEBP</small></button><input ref={imageRef} type="file" hidden accept="image/jpeg,image/png,image/webp" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'single'); }} /></section>
-            <section className="panel batch-panel"><div className="section-kicker">MULTIPLE PRODUCTS</div><h2>SKU folder or ZIP</h2><p>Each SKU subfolder is treated as a separate product. Generated images return to the corresponding SKU folder.</p>
-              <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { e.preventDefault(); setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); const files = Array.from(e.dataTransfer.files); if (files.length === 1 && /\.zip$/i.test(files[0].name)) handleImport(files, 'zip'); else handleImport(files, 'drop', e.dataTransfer.items); }}><UploadCloud size={31} /><strong>Drag & drop your folder or ZIP</strong><small>Or choose one of the options below</small><div className="drop-actions"><button disabled={uploading} onClick={() => folderRef.current?.click()}><FolderOpen size={16} /> Select folder</button><button disabled={uploading} onClick={() => zipRef.current?.click()}><FileArchive size={16} /> Select ZIP</button></div></div>
-              <input ref={folderRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'folder'); }} /><input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'zip'); }} />
+            <section className="panel"><div className="section-kicker">SINGLE PRODUCT</div><h2>One image</h2><p>One reference photo is enough for four white views and the rest of your image set.</p><button className="upload-single" disabled={uploading} onClick={() => imageRef.current?.click()}><ImagePlus size={27} /><span>Choose product image</span><small>JPG, PNG or WEBP</small></button><input ref={imageRef} type="file" hidden accept="image/jpeg,image/png,image/webp" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'single'); }} /></section>
+            <section className="panel batch-panel"><div className="section-kicker">MULTIPLE PRODUCTS</div><h2>Bulk product photos</h2><p>Select one photo per SKU, or upload a folder or ZIP grouped by SKU.</p>
+              <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { e.preventDefault(); setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); const files = Array.from(e.dataTransfer.files); if (files.length === 1 && /\.zip$/i.test(files[0].name)) handleImport(files, 'zip'); else handleImport(files, 'drop', e.dataTransfer.items); }}><UploadCloud size={31} /><strong>Drop your photos, folder or ZIP</strong><small>Or choose one of the options below</small><div className="drop-actions"><button disabled={uploading} onClick={() => batchImagesRef.current?.click()}><ImagePlus size={16} /> Select photos</button><button disabled={uploading} onClick={() => folderRef.current?.click()}><FolderOpen size={16} /> Select folder</button><button disabled={uploading} onClick={() => zipRef.current?.click()}><FileArchive size={16} /> Select ZIP</button></div></div>
+              <input ref={batchImagesRef} type="file" hidden multiple accept="image/jpeg,image/png,image/webp" onChange={e => { const files = [...e.target.files]; e.target.value = ''; handleImport(files, 'photos'); }} /><input ref={folderRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'folder'); }} /><input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'zip'); }} />
             </section><div className="notice full"><ShieldCheck size={18} /> Original images remain unchanged. The final ZIP contains one folder per SKU, with images numbered directly inside each SKU folder.</div></div>}
           {step === 2 && <><div className="section-top"><div><h2>Configure image creation</h2><p>{products.length} SKU(s) imported · {total} images selected</p></div><button className="secondary" onClick={() => setStep(1)}><ArrowLeft size={16} /> Change upload</button></div>
-            <div className="toolbar"><div className="presets"><button onClick={() => applyPreset('A')}>Client preset: 8 / SKU <small>4 white + 4 others</small></button><button onClick={() => applyPreset('B')}>Client preset B <small>8 / SKU</small></button></div><div className="search"><Search size={17} /><input placeholder="Find SKU" value={query} onChange={e => setQuery(e.target.value)} /></div></div>
-            <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div><div className="qty-grid">{CATEGORIES.map(c => <div className="qty" key={c.key}><span>{c.title}</span><div className="count"><button onClick={() => quantity(p.id, c.key, -1)} aria-label={`Decrease ${c.title}`}><Minus size={14} /></button><strong>{p.counts[c.key]}</strong><button onClick={() => quantity(p.id, c.key, 1)} aria-label={`Increase ${c.title}`}><Plus size={14} /></button></div></div>)}</div><div className="sku-extras">
+            <div className="toolbar"><div className="presets"><button onClick={applyPreset}>Full set: 8 per SKU <small>4 white + 4 others</small></button></div><div className="search"><Search size={17} /><input placeholder="Find SKU" value={query} onChange={e => setQuery(e.target.value)} /></div></div>
+            <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div>
+              <div className="qty-grid">
+                {CATEGORIES.map(c => <div className="qty" key={c.key}>
+                  <span>{c.title}</span>
+                  <div className="count">
+                    <button onClick={() => quantity(p.id, c.key, -1)} aria-label={`Decrease ${c.title}`}><Minus size={14} /></button>
+                    <strong>{p.counts[c.key]}</strong>
+                    <button
+                      disabled={c.key === 'white' && p.counts.white >= WHITE_VIEW_LIMIT}
+                      onClick={() => quantity(p.id, c.key, 1)}
+                      aria-label={`Increase ${c.title}`}
+                    ><Plus size={14} /></button>
+                  </div>
+                </div>)}
+              </div>
+              <div className="sku-extras">
                   {/* DEMAISON_COMPACT_OPTIONS_V3: two-row compact UI; original requestImage note flow unchanged. */}
                   <label>Special instructions<input value={p.note} placeholder="Optional product-specific instructions" onChange={e => patch(p.id, { note: e.target.value })} /></label>
                   <section style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', border: '1px solid #454039', borderRadius: 12, padding: 12, background: '#1b1d22', display: 'grid', gap: 10 }}>
@@ -437,18 +550,44 @@ function StudioApp({ onLogout }) {
                     </div>
                   </section>
                   <div className="dimension"><span>Dimensions (needed only for Dimension images)</span><div>{[{ key: 'width', label: 'Length (L)' }, { key: 'depth', label: 'Breadth (B)' }, { key: 'height', label: 'Height (H)' }, { key: 'diameter', label: 'Diameter (Ø, optional)' }].map(({ key, label }) => <input key={key} type="number" step="any" min="0" value={p.dimensions[key]} placeholder={label} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, [key]: e.target.value } })} />)}<select value={p.dimensions.unit} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, unit: e.target.value } })}><option value="cm">cm</option><option value="mm">mm</option><option value="in">in</option></select></div></div>{multiItemPanel(p)}</div></section>)}</div>
-            <div className="bottom-actions"><span>{selected.length} SKUs · {total} requested images</span><button className="primary" onClick={() => { const issue = validate(); if (issue) setError(issue); else { setError(''); setConfirm(true); } }}><Sparkles size={17} /> Create {total} images</button></div></>}
+            <div className="bottom-actions"><span>{selected.length} SKUs · {total} requested images</span><button className="primary" onClick={prepareGeneration}><Sparkles size={17} /> Create {total} images</button></div></>}
           {step === 3 && <section className="progress-panel"><div className="pulse"><Sparkles size={30} /></div><h2>{working ? 'Creating your images' : 'Generation finished'}</h2><p>{message}</p><strong>{progress.done} / {progress.total}</strong><progress value={progress.done} max={progress.total || 1} /><small>Keep this tab open until complete.</small>{completed && <button className="primary" onClick={() => setStep(4)}>Review images <ChevronRight size={16} /></button>}</section>}
-          {step === 4 && <><div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved / {results.length} created · {message}</p></div><div className="review-btns"><button className="secondary" onClick={() => setResults(prev => prev.map(r => ({ ...r, approved: true })))} disabled={!results.length}>Approve all</button><button className="primary" onClick={exportZip} disabled={!approved.length}><Download size={16} /> Download SKU ZIP ({approved.length})</button></div></div>
+          {step === 4 && <><div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved / {results.length} created · {failedJobs.length} failed</p></div><div className="review-btns"><button className="secondary" onClick={() => setResults(prev => prev.map(r => ({ ...r, approved: r.verification !== 'failed' })))} disabled={!results.some(r => r.verification !== 'failed')}>Approve all</button><button className="primary" onClick={exportZip} disabled={!approved.length}><Download size={16} /> Download SKU ZIP ({approved.length})</button></div></div>
+            {notStarted > 0 && <div className="notice full" role="status">Image generation was unavailable for {notStarted} of your selections. You can find them in SKU settings.</div>}
             <div className="filterline"><button className={categoryFilter === 'all' ? 'chosen' : ''} onClick={() => setCategoryFilter('all')}>All images</button>{CATEGORIES.map(c => <button key={c.key} className={categoryFilter === c.key ? 'chosen' : ''} onClick={() => setCategoryFilter(c.key)}>{c.title}</button>)}</div>
-            <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}{r.design && <span style={{ color: '#c9b48f' }}> · {designLabel(r.design)}</span>}</small>{r.verification === 'failed' && <small style={{ color: '#e5484d', display: 'block', fontWeight: 600 }}>{r.category === 'dimension' ? 'Quality check unsuccessful. Approval unavailable. Please regenerate or correct the measurements.' : 'Quality check unsuccessful. Approval unavailable.'}</small>}{r.warning && r.verification !== 'failed' && <small style={{ color: '#e0b25a', display: 'block' }}>{r.warning}</small>}<div><button className={`approve ${r.approved ? 'approved' : ''}`} disabled={r.verification === 'failed'} title={r.verification === 'failed' ? 'Quality check unsuccessful. Approval unavailable.' : undefined} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title={r.category === 'infographic' ? 'Regenerate with a new design (one image, uses credits)' : 'Regenerate (uses credits)'} onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
-            {!results.length && <div className="notice">No images were created. Check the error message and backend.</div>}
+            <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}{r.design && <span style={{ color: '#c9b48f' }}> · {designLabel(r.design)}</span>}</small>{r.verification === 'failed' && <small style={{ color: '#e5484d', display: 'block', fontWeight: 600 }}>{IMAGE_GENERATION_FAILED}</small>}{r.warning && r.verification !== 'failed' && <small style={{ color: '#e0b25a', display: 'block' }}>{r.warning}</small>}<div><button className={`approve ${r.approved ? 'approved' : ''}`} disabled={r.verification === 'failed'} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title={r.category === 'infographic' ? 'Regenerate with a new design' : 'Regenerate image'} onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
+            {failedJobs.length > 0 && <section className="panel" aria-label="Images to retry">
+              <h3>Images to retry</h3>
+              <ErrorText value={IMAGE_GENERATION_FAILED} />
+              {failedJobs.map(job => <div key={job.id} className="bottom-actions">
+                <strong>{job.sku} · {job.category.title} #{job.number}</strong>
+                <button className="secondary" disabled={working} onClick={() => retryFailed(job)}>Retry image</button>
+              </div>)}
+            </section>}
             <div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Back to SKU settings</button><button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Export approved images</button></div></>}
           <ErrorText value={error} />
-          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. Dimension images and white-background views that match an uploaded photo are prepared without image credits; every other image uses one paid image request (plus a small analysis request for some categories). No automatic paid retries. Views the photos do not show are recreated as faithfully as possible and should be reviewed before approval.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
+          {confirm && <div className="overlay"><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="create-dialog-title">
+            <button className="close" onClick={() => setConfirm(null)} aria-label="Close"><X size={19} /></button>
+            <Sparkles size={26} className="gold" />
+            <h2 id="create-dialog-title">{confirm.checking ? 'Checking image availability' : 'Start creating?'}</h2>
+            {confirm.error && <p role="alert">{confirm.error}</p>}
+            {confirm.unavailable > 0 && <p role="status">
+              Image generation is unavailable for {confirm.unavailable} of your {confirm.total} selections.
+              {confirm.total > confirm.unavailable && ' You can create the available images now.'}
+            </p>}
+            {!confirm.checking && !confirm.error && !confirm.unavailable && <p>
+              {confirm.products.length} SKU(s), {confirm.total} images. Uploaded White views and Dimension render locally. New White angles, Lifestyle, Infographic and Close-up use Gemini credits.
+            </p>}
+            <div className="dialog-actions">
+              <button className="secondary" onClick={() => setConfirm(null)}>Cancel</button>
+              {!confirm.checking && !confirm.error && confirm.total > confirm.unavailable && <button className="primary" onClick={generate}>
+                {confirm.unavailable ? `Create ${confirm.total - confirm.unavailable} available images` : 'Confirm & create'}
+              </button>}
+            </div>
+          </div></div>}
         </>}
       </div>
-      <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => { setPage('usage'); refreshUsage(); }}><BarChart3 size={19} /> Usage</button></nav>
+      <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => setPage('usage')}><BarChart3 size={19} /> Usage</button><button type="button" className={page === 'history' ? 'active' : ''} onClick={() => setPage('history')}><Layers size={19} /> Images</button></nav>
     </main>
   </div>;
 }
