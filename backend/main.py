@@ -339,7 +339,8 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
         elif category == "infographic":
             prompt = build_infographic_prompt(note)
         else:
-            prompt = maison_prompt(category, sku, note, width, height, depth, unit, variation)
+            from backend.services.photo_finish import FINISHING
+            prompt = maison_prompt(category, sku, note, width, height, depth, unit, variation) + "\n\n" + FINISHING
 
         original = types.Part.from_bytes(data=source_buffer.getvalue(), mime_type="image/jpeg")
         parts = [original, types.Part.from_text(text=prompt)]

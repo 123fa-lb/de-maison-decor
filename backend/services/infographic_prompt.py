@@ -22,6 +22,8 @@ TYPE 1 -> TYPE 2 -> TYPE 3 -> TYPE 1 (starting from the type chosen in the dropd
 Old theme values keep working: luxury -> lifestyle, story / minimal -> studio.
 """
 
+from backend.services.photo_finish import FINISHING
+
 DEFAULT_THEME = "lifestyle"
 
 THEME_LABELS = {
@@ -230,7 +232,7 @@ _TYPOGRAPHY = """TYPOGRAPHY AND TEXT
 - Decide the wording before rendering. Proofread every visible letter, including brand names, plural endings and compound words. Never abbreviate or partially spell words to squeeze text into a space. Use fewer words when space is tight."""
 
 _TRUTH = """TRUTHFULNESS
-- Use the seller's product name and feature wording below when given, character for character, without spelling changes or paraphrasing. Otherwise write a short truthful title for the product type and describe only clearly visible characteristics (shape, colour, finish, pattern, number of pieces).
+- Use the seller's product name and feature wording below when given, character for character, without spelling changes or paraphrasing. Otherwise use a short neutral product name and clearly visible features. Omit angle, facet and side counts unless the original views establish them unambiguously. Never guess a named geometric shape from an oblique view.
 - Never invent materials, certifications, specifications, durability, safety, food-safety, manufacturing or performance claims.
 - Never print dimensions, sizes, weights, capacities, prices or any other numbers unless they appear in the seller's wording, and then copy them exactly.
 - No star ratings, reviews, testimonials, seals, "best seller" or other badges, no promotional stickers and no icon rows.
@@ -266,7 +268,8 @@ def build_infographic_prompt(note="", theme=None, count_result=None, design_inde
                 _blueprint(recipe["layout"]),
                 _arrangement_block(recipe),
                 identity_block(count_result, item_names, n_refs, purpose="hero photograph"),
-                _DETAILS, _NO_ARROWS, _QUALITY, _TYPOGRAPHY, _TRUTH]
+                _DETAILS, _NO_ARROWS, _QUALITY, _TYPOGRAPHY, _TRUTH,
+                "PRODUCT FINISH IN THE HERO AND DETAIL INSETS\n" + FINISHING]
     words = str(wording or "").strip()[:600]
     if words:
         sections.append("SELLER'S INFOGRAPHIC WORDING (copy verbatim; this is all the editorial text):\n" + words)

@@ -41,7 +41,8 @@ def retry_enabled(*, require_pass=False):
     return os.getenv("DEMAISON_QA_RETRY", "1" if require_pass else "0").strip() == "1"
 
 
-def run_quality_gate(label, client, types, model, config, parts, result_bytes, response, verify, *, require_pass=False):
+def run_quality_gate(label, client, types, model, config, parts, result_bytes, response, verify, *,
+                     require_pass=False, prepare_retry=None):
     """
     Returns (result_bytes, response, report, extra_usage) where extra_usage = (tokens_in, tokens_out)
     spent on a retry (so cost accounting stays honest).
@@ -69,6 +70,8 @@ def run_quality_gate(label, client, types, model, config, parts, result_bytes, r
         if not retry_bytes:
             report["final"] = "retry_returned_no_image"
             return result_bytes, response, report, extra
+        if prepare_retry is not None:
+            retry_bytes = prepare_retry(retry_bytes)
         second = verify(_to_image(retry_bytes))
         report["second"] = {k: second.get(k) for k in ("passed", "issues", "advisory", "ratio", "checked")}
         print(f"[MAISON STUDIO] {label} QA retry: {report['second']}", flush=True)

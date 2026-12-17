@@ -17,6 +17,16 @@ from PIL import Image, ImageDraw
 from backend import auth, image_history
 from backend.main import app
 from backend.services import client_messages, gemini_client, studio_generator
+from backend.services.closeup_crop import is_uncropped_white_set
+from backend.services.closeup_multi import build_auto_closeup_prompt, build_multi_closeup_prompt
+from backend.services.infographic_prompt import build_infographic_prompt
+from backend.services.lifestyle_scale import build_lifestyle_prompt, evaluate_result
+from backend.services.photo_finish import FINISHING, clean_incidental_specks
+from backend.services.white_views import build_white_prompt
+
+
+WHITE_PASS = {"identity": "pass", "distinct": "pass", "view": "pass", "finish": "pass"}
+CLOSEUP_PASS = {"identity": "pass", "framing": "pass", "group": "pass", "background": "pass", "finish": "pass"}
 
 
 def product_photo(color, box=(104, 94, 290, 300), set_photo=False):
@@ -45,7 +55,7 @@ class CatalogQualityTests(unittest.TestCase):
         self.replies = []
         self.enterContext(patch.dict(os.environ, {
             "GEMINI_API_KEY": "offline-fixture", "DEMAISON_QA_RETRY": "0", "DEMAISON_LOW_MEMORY": "1",
-            "DEMAISON_CLOSEUP_ANALYSIS": "0", "DEMAISON_PRODUCT_COUNT": "1",
+            "DEMAISON_CLOSEUP_ANALYSIS": "0", "DEMAISON_PRODUCT_COUNT": "1", "DEMAISON_CLOSEUP_INCLUDE_FULL_REFS": "0",
         }))
         self.enterContext(patch.object(auth, "current_user", return_value={"username": "test"}))
         self.record = self.enterContext(patch.object(studio_generator, "maison_record"))
@@ -77,7 +87,7 @@ class CatalogQualityTests(unittest.TestCase):
         self.store.assert_not_called()
 
     def test_white_rejects_changed_parts_with_usage_record(self):
-        self.replies = [self.output, {"identity": "fail", "distinct": "pass", "view": "pass"}]
+        self.replies = [self.output, {**WHITE_PASS, "identity": "fail"}]
 
         self.assert_rejected(self.submit("white", variation=2))
         self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 2)
@@ -89,23 +99,24 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertEqual(len(self.model_calls), 1)
 
     def test_white_checks_other_views_separately_from_originals(self):
-        self.replies = [self.output, {"identity": "pass", "distinct": "pass", "view": "pass"}]
+        self.replies = [self.output, WHITE_PASS]
 
         response = self.submit("white", comparisons=[self.photo], variation=2)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["X-DeMaison-History"], "saved")
         generated, reviewed = self.model_calls
-        self.assertEqual(len(generated["contents"][0].parts), 2)
+        self.assertIn("angles to avoid repeating", generated["contents"][0].parts[2].text)
+        self.assertEqual(len(generated["contents"][0].parts), 5)
         review_parts = reviewed["contents"][0].parts
         self.assertEqual(len(review_parts), 4)
         self.assertIn("prior White outputs", review_parts[-1].text)
 
     def test_multi_closeup_uses_group_crop_and_rejects_catalog_framing(self):
         self.replies = [
-            {"product_scope": "set", "visible_items": 2, "category": "generic", "image_index": 0,
-             "box_2d": [330, 240, 560, 925]},
+            {"product_scope": "set", "visible_items": 2, "image_index": 0,
+             "box_2d": [330, 240, 560, 925], "feature_description": "ribbed edges and brown glaze"},
             self.output,
-            {"identity": "pass", "framing": "fail", "group": "pass"},
+            {**CLOSEUP_PASS, "framing": "fail"},
         ]
         with patch.dict(os.environ, {"DEMAISON_CLOSEUP_ANALYSIS": "1", "DEMAISON_PRODUCT_COUNT": "0"}):
             result = self.submit("closeup", source=product_photo("dimgray", set_photo=True))
@@ -113,13 +124,14 @@ class CatalogQualityTests(unittest.TestCase):
         self.assert_rejected(result)
         self.assertEqual(len(self.model_calls), 3)
         image_parts = self.model_calls[1]["contents"][0].parts
-        self.assertEqual(len(image_parts), 3)
+        self.assertEqual(len(image_parts), 2)
         self.assertIn("real tight crop", image_parts[-1].text)
+        self.assertIn("ribbed edges and brown glaze", image_parts[-1].text)
         self.assertIn("grouped close-up", self.model_calls[2]["contents"][0].parts[-1].text)
 
     def test_infographic_transcription_catches_typo_even_with_positive_flags(self):
         self.replies = [self.output, {
-            "identity": "pass", "spelling": "pass", "copy": "pass", "claims": "pass", "layout": "pass",
+            "identity": "pass", "spelling": "pass", "copy": "pass", "claims": "pass", "layout": "pass", "finish": "pass",
             "visible_text": "ONYX LAMP NATURAL FISFIURES",
         }]
 
@@ -127,7 +139,7 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertEqual(self.model_calls[0]["config"].image_config.aspect_ratio, "1:1")
 
     def test_uncertain_review_keeps_generated_result_available(self):
-        self.replies = [self.output, {"identity": "pass", "framing": "uncertain", "group": "pass"}]
+        self.replies = [self.output, {**CLOSEUP_PASS, "framing": "uncertain"}]
 
         response = self.submit("closeup")
         self.assertEqual(response.status_code, 200)
@@ -138,7 +150,7 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertEqual(len(self.model_calls), 2)
 
     def test_uncertainty_does_not_cancel_a_confirmed_defect(self):
-        self.replies = [self.output, {"identity": "fail", "framing": "uncertain", "group": "pass"}]
+        self.replies = [self.output, {**CLOSEUP_PASS, "identity": "fail", "framing": "uncertain"}]
         self.assert_rejected(self.submit("closeup"))
 
     def test_uses_current_model_and_keeps_image_if_review_returns_404(self):
@@ -170,7 +182,7 @@ class CatalogQualityTests(unittest.TestCase):
                          ["pass", "fail", "uncertain"])
 
     def test_corrective_retry_requires_a_pass_and_counts_all_four_calls(self):
-        first = {"identity": "fail", "framing": "fail", "group": "pass"}
+        first = {**CLOSEUP_PASS, "identity": "fail", "framing": "fail"}
         second = {**first, "identity": "pass"}
         self.replies = [self.output, first, self.output, second]
         with patch.dict(os.environ, {"DEMAISON_QA_RETRY": "1"}):
@@ -179,13 +191,13 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertIn("Move much closer", self.model_calls[2]["contents"][0].parts[-1].text)
 
     def test_unavailable_retry_review_never_releases_original_confirmed_defect(self):
-        first = {"identity": "fail", "framing": "pass", "group": "pass"}
+        first = {**CLOSEUP_PASS, "identity": "fail"}
         self.replies = [self.output, first, self.output, {}]
         with patch.dict(os.environ, {"DEMAISON_QA_RETRY": "1"}):
             self.assert_rejected(self.submit("closeup"))
 
     def test_default_corrective_retry_archives_only_the_passing_result(self):
-        first = {"identity": "pass", "framing": "fail", "group": "pass"}
+        first = {**CLOSEUP_PASS, "framing": "fail"}
         improved = product_photo("sienna", (0, 85, 340, 300))
         self.replies = [self.output, first, improved, {**first, "framing": "pass"}]
         with patch.dict(os.environ):
@@ -199,6 +211,42 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertTrue(self.record.call_args.args[3])
         self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 4)
 
+    def test_closeup_room_and_surface_artifacts_receive_targeted_correction(self):
+        first = {**CLOSEUP_PASS, "background": "fail", "finish": "fail"}
+        self.replies = [self.output, first, self.output, CLOSEUP_PASS]
+        with patch.dict(os.environ, {"DEMAISON_QA_RETRY": "1"}):
+            response = self.submit("closeup")
+
+        self.assertEqual(response.status_code, 200)
+        retry_prompt = self.model_calls[2]["contents"][0].parts[-1].text
+        self.assertIn("Replace the whole room and staging with seamless white", retry_prompt)
+        self.assertIn("remove visible dust, specks, smudges", retry_prompt)
+        self.store.assert_called_once()
+
+    def test_single_closeup_uses_feature_crop_without_copying_original_scene(self):
+        feature = {"feature_name": "rim and embossed trim", "feature_description": "dark trim on a brown rim",
+                   "image_index": 0, "box_2d": [230, 250, 470, 740]}
+        self.replies = [self.output, CLOSEUP_PASS]
+        with patch.dict(os.environ, {"DEMAISON_CLOSEUP_ANALYSIS": "1"}), \
+             patch.object(studio_generator, "analyze_feature", return_value=feature):
+            response = self.submit("closeup")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["X-Closeup-Mode"], "crop-only")
+        generation = self.model_calls[0]["contents"][0].parts
+        review = self.model_calls[1]["contents"][0].parts
+        self.assertEqual(len(generation), 2)
+        self.assertIn("rim and embossed trim", generation[-1].text)
+        self.assertIn("Remove the reference room", generation[-1].text)
+        self.assertNotEqual(review[0].inline_data.data, generation[0].inline_data.data)
+
+    def test_full_set_on_white_is_caught_even_without_remote_review(self):
+        wide = product_photo("dimgray", set_photo=True)
+        self.replies = [wide]
+
+        self.assert_rejected(self.submit("closeup", source=wide, set_count="2"))
+        self.assertEqual(len(self.model_calls), 1)
+
     def test_original_white_and_dimension_do_not_contact_provider(self):
         icon = product_photo("dimgray", set_photo=True)
         items = json.dumps([{"name": "Item A", "length": "20", "width": "8"},
@@ -211,3 +259,38 @@ class CatalogQualityTests(unittest.TestCase):
                 self.assertEqual(result.headers["X-DeMaison-History"], "saved")
                 self.assertEqual(self.record.call_args.kwargs["provider_calls"], [])
         self.connect.assert_not_called()
+
+
+class PhotoFinishingTests(unittest.TestCase):
+    def test_set_framing_uses_observed_features_for_different_materials(self):
+        for description in ("woven fibres and stitched rims", "bevelled glass and clear edges", "brushed metal joints"):
+            with self.subTest(description=description):
+                prompt = build_multi_closeup_prompt(feature_description=description, visible_items=3)
+                self.assertIn(description, prompt)
+                self.assertIn("all 3 real pieces", prompt)
+                self.assertNotIn("cutlery", prompt.lower())
+        self.assertNotIn("cutlery", build_auto_closeup_prompt().lower())
+
+    def test_shared_finishing_rules_cover_each_generated_category(self):
+        for prompt in (build_auto_closeup_prompt(), build_white_prompt(2), build_lifestyle_prompt(),
+                       build_infographic_prompt()):
+            self.assertIn(FINISHING, prompt)
+        verdict = evaluate_result({"surface_artifacts": True, "confidence": 0.9}, {})
+        self.assertIn("incidental marks and glare", verdict["correction"])
+
+    def test_flat_speck_is_removed_and_real_surface_marks_remain(self):
+        photo = Image.new("RGB", (384, 384), (160, 115, 90))
+        draw = ImageDraw.Draw(photo)
+        draw.rectangle((81, 81, 83, 83), fill=(54, 42, 35))
+        draw.rectangle((160, 30, 163, 240), fill=(96, 63, 42))
+        draw.ellipse((270, 280, 311, 328), fill=(134, 91, 64))
+
+        finished, count = clean_incidental_specks(photo)
+        self.assertEqual(count, 1)
+        self.assertEqual(finished.getpixel((82, 82)), (160, 115, 90))
+        self.assertEqual(finished.getpixel((161, 120)), photo.getpixel((161, 120)))
+        self.assertEqual(finished.getpixel((285, 302)), photo.getpixel((285, 302)))
+
+    def test_edge_cropped_set_can_pass_local_framing_check(self):
+        with Image.open(BytesIO(product_photo("dimgray", (0, 94, 290, 300), set_photo=True))) as photo:
+            self.assertFalse(is_uncropped_white_set(photo))

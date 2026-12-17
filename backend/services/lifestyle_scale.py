@@ -36,6 +36,8 @@ import os
 import re
 from io import BytesIO
 
+from backend.services.photo_finish import FINISHING
+
 UNIT_TO_CM = {"cm": 1.0, "mm": 0.1, "in": 2.54, "m": 100.0, "ft": 30.48}
 _UNIT_ALIASES = {"inch": "in", "inches": "in", '"': "in", "centimeter": "cm", "centimeters": "cm",
                  "centimetre": "cm", "centimetres": "cm", "millimeter": "mm", "millimeters": "mm",
@@ -478,6 +480,7 @@ One consistent perspective and horizon for the whole scene; the product sits on 
                  "orange or teal colour grading, no oversaturated or cinematic background, no glowing haze. Reflections on "
                  "metal, glass or glaze are soft and physically plausible (the surroundings, not artificial streaks). The "
                  "background stays secondary and slightly soft; the product is sharp.")
+    parts.append("\nPRODUCT SURFACE FINISH\n" + FINISHING)
 
     comp = plan.get("components") or []
     parts.append("\nPRODUCT FIDELITY (overrides style)\nKeep the product's exact design, colours, material, finish, proportions, silhouette, number of parts and details" +
@@ -548,9 +551,10 @@ RESULT_PROMPT = """Images 1..{n} are REFERENCE photographs of one real product. 
 9. "duplicate_product": does the product (or one of its pieces) appear more times than in the references?
 10. "floating": does the product float, hover or lack physical contact with the surface that should support it?
 11. "contents_problem": do any contents placed in or on the product hide its distinctive details, look physically impossible, or not suit what the product is for?
+12. "surface_artifacts": are there obvious incidental specks, smudges, harsh glare or unnatural smoothing on the product itself? Do not count actual grain, patina, construction marks, or wear.
 {expected}
 Return ONLY this JSON:
-{{"apparent_largest_cm": 0, "scene_plausible": true, "same_product": true, "invented_parts": false, "white_background": false, "product_frame_fraction": 0.0, "missing_features": [], "shape_matches": true, "duplicate_product": false, "floating": false, "contents_problem": false, "confidence": 0.0, "notes": "max 25 words"}}"""
+{{"apparent_largest_cm": 0, "scene_plausible": true, "same_product": true, "invented_parts": false, "white_background": false, "product_frame_fraction": 0.0, "missing_features": [], "shape_matches": true, "duplicate_product": false, "floating": false, "contents_problem": false, "surface_artifacts": false, "confidence": 0.0, "notes": "max 25 words"}}"""
 
 SCALE_TOLERANCE = (0.65, 1.55)   # apparent / true size that is still acceptable ("meaningful" mismatch only)
 MIN_ACTION_CONFIDENCE = 0.70     # below this the reviewer is too unsure to justify a paid retry
@@ -607,6 +611,9 @@ def evaluate_result(data, size):
         fidelity.append("the product is not resting naturally on its surface; ground it with a real contact shadow")
     if data.get("contents_problem") is True:
         fidelity.append("the contents hide the product's details or do not suit it; show fewer, correct contents or none")
+    if data.get("surface_artifacts") is True:
+        fidelity.append("the product surface has obvious photographic artifacts; remove incidental marks and glare "
+                        "while keeping its genuine surface texture")
     for key, text in (("same_product", "product may differ from the reference"),
                       ("invented_parts", "product may have parts not in the reference"),
                       ("white_background", "plain white background")):
