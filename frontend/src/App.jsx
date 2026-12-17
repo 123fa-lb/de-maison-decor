@@ -13,7 +13,6 @@ import { UploadCloud, ImagePlus, FolderOpen, FileArchive, Package, ChevronRight,
 import './index.css';
 
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
-const LOCAL_PREVIEW = import.meta.env.VITE_LOCAL_PREVIEW === '1';
 const WHITE_VIEW_LIMIT = 4;
 const CATEGORIES = [
   { key: 'white', title: 'White Background' }, { key: 'lifestyle', title: 'Lifestyle' },
@@ -131,6 +130,16 @@ function uploadedWhiteView(files, number) {
   return primary ? { file: primary, source: 'primary' } : null;
 }
 
+function providerImageCount(products) {
+  return products.reduce((count, { files, counts }) => {
+    let generatedWhite = 0;
+    for (let number = 1; number <= counts.white; number++) {
+      if (!uploadedWhiteView(files, number)) generatedWhite++;
+    }
+    return count + generatedWhite + counts.lifestyle + counts.infographic + counts.closeup;
+  }, 0);
+}
+
 function StudioApp({ onLogout }) {
   const imageRef = useRef(null), folderRef = useRef(null), zipRef = useRef(null);
   const [page, setPage] = useState('create'), [step, setStep] = useState(1);
@@ -140,7 +149,8 @@ function StudioApp({ onLogout }) {
   const [working, setWorking] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [failedJobs, setFailedJobs] = useState([]);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState(null);
+  const [notStarted, setNotStarted] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [piecePreview, setPiecePreview] = useState({ productId: '', url: '', busy: false }); // DEMAISON_MULTI_ITEM_DIMENSIONS_V1
   const selected = products.filter(p => p.selected);
@@ -335,21 +345,49 @@ function StudioApp({ onLogout }) {
     };
   }
 
-  async function generate() {
-    if (working) return;
+  async function prepareGeneration() {
     const problem = validate();
-    if (problem) { setError(problem); setConfirm(false); setStep(2); return; }
-    setConfirm(false); setWorking(true); setStep(3); setError(''); setFailedJobs([]);
+    if (problem) { setError(problem); return; }
+    setError('');
+    const providerImages = providerImageCount(selected);
+    const pending = { products: selected, total, checking: providerImages > 0, unavailable: 0 };
+    setConfirm(pending);
+    if (!pending.checking) return;
+
+    try {
+      const response = await authFetch(`${API}/api/studio/generation-availability`);
+      // A frontend can deploy before the backend that exposes this check.
+      const availability = response.status === 404 ? {} : await response.json();
+      if (!response.ok && response.status !== 404) throw new Error('Availability check failed');
+      setConfirm(current => current === pending ? {
+        ...pending, checking: false, unavailable: availability.image_provider_configured === false ? providerImages : 0,
+      } : current);
+    } catch (err) {
+      if (!err.sessionExpired) {
+        setConfirm(current => current === pending ? {
+          ...pending, checking: false, error: 'Image creation is temporarily unavailable. Please try again.',
+        } : current);
+      }
+    }
+  }
+
+  async function generate() {
+    if (working || !confirm || confirm.checking || confirm.error) return;
+    const { products: batchProducts, total: requested, unavailable } = confirm;
+    const batchTotal = requested - unavailable;
+    if (!batchTotal) return;
+    setConfirm(null); setWorking(true); setStep(3); setError(''); setFailedJobs([]); setNotStarted(unavailable);
     results.forEach(r => releaseUrl(r.url));
-    setResults([]); setProgress({ done: 0, total });
+    setResults([]); setProgress({ done: 0, total: batchTotal });
     const made = [];
     const failures = [];
-    const order = ['white', 'dimension', 'infographic', 'closeup', 'lifestyle'];
+    const order = unavailable ? ['white', 'dimension'] : ['white', 'dimension', 'infographic', 'closeup', 'lifestyle'];
     let done = 0;
     try {
-      for (const p of selected) for (const key of order) {
+      for (const p of batchProducts) for (const key of order) {
         const category = CATEGORIES.find(c => c.key === key);
         for (let number = 1; number <= p.counts[key]; number++) {
+          if (unavailable && key === 'white' && !uploadedWhiteView(p.files, number)) continue;
           setMessage([p.sku, category.title, number + '/' + p.counts[key]].join(' · '));
           try {
             const blob = await requestImage(p, key, number);
@@ -362,7 +400,7 @@ function StudioApp({ onLogout }) {
             if (err.sessionExpired) return;
           } finally {
             done++;
-            setProgress({ done, total });
+            setProgress({ done, total: batchTotal });
           }
         }
       }
@@ -450,9 +488,6 @@ function StudioApp({ onLogout }) {
             </section><div className="notice full"><ShieldCheck size={18} /> Original images remain unchanged. The final ZIP contains one folder per SKU, with images numbered directly inside each SKU folder.</div></div>}
           {step === 2 && <><div className="section-top"><div><h2>Configure image creation</h2><p>{products.length} SKU(s) imported · {total} images selected</p></div><button className="secondary" onClick={() => setStep(1)}><ArrowLeft size={16} /> Change upload</button></div>
             <div className="toolbar"><div className="presets"><button onClick={applyPreset}>Full set: 8 per SKU <small>4 white + 4 others</small></button></div><div className="search"><Search size={17} /><input placeholder="Find SKU" value={query} onChange={e => setQuery(e.target.value)} /></div></div>
-            {LOCAL_PREVIEW && <div className="notice full">
-              New White angles, Lifestyle, Infographic, and Close-up can be selected here. Real generation for those options requires a Gemini connection.
-            </div>}
             <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div>
               <div className="qty-grid">
                 {CATEGORIES.map(c => <div className="qty" key={c.key}>
@@ -515,9 +550,10 @@ function StudioApp({ onLogout }) {
                     </div>
                   </section>
                   <div className="dimension"><span>Dimensions (needed only for Dimension images)</span><div>{[{ key: 'width', label: 'Length (L)' }, { key: 'depth', label: 'Breadth (B)' }, { key: 'height', label: 'Height (H)' }, { key: 'diameter', label: 'Diameter (Ø, optional)' }].map(({ key, label }) => <input key={key} type="number" step="any" min="0" value={p.dimensions[key]} placeholder={label} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, [key]: e.target.value } })} />)}<select value={p.dimensions.unit} onChange={e => patch(p.id, { dimensions: { ...p.dimensions, unit: e.target.value } })}><option value="cm">cm</option><option value="mm">mm</option><option value="in">in</option></select></div></div>{multiItemPanel(p)}</div></section>)}</div>
-            <div className="bottom-actions"><span>{selected.length} SKUs · {total} requested images</span><button className="primary" onClick={() => { const issue = validate(); if (issue) setError(issue); else { setError(''); setConfirm(true); } }}><Sparkles size={17} /> Create {total} images</button></div></>}
+            <div className="bottom-actions"><span>{selected.length} SKUs · {total} requested images</span><button className="primary" onClick={prepareGeneration}><Sparkles size={17} /> Create {total} images</button></div></>}
           {step === 3 && <section className="progress-panel"><div className="pulse"><Sparkles size={30} /></div><h2>{working ? 'Creating your images' : 'Generation finished'}</h2><p>{message}</p><strong>{progress.done} / {progress.total}</strong><progress value={progress.done} max={progress.total || 1} /><small>Keep this tab open until complete.</small>{completed && <button className="primary" onClick={() => setStep(4)}>Review images <ChevronRight size={16} /></button>}</section>}
           {step === 4 && <><div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved / {results.length} created · {failedJobs.length} failed</p></div><div className="review-btns"><button className="secondary" onClick={() => setResults(prev => prev.map(r => ({ ...r, approved: r.verification !== 'failed' })))} disabled={!results.some(r => r.verification !== 'failed')}>Approve all</button><button className="primary" onClick={exportZip} disabled={!approved.length}><Download size={16} /> Download SKU ZIP ({approved.length})</button></div></div>
+            {notStarted > 0 && <div className="notice full" role="status">Image generation was unavailable for {notStarted} of your selections. You can find them in SKU settings.</div>}
             <div className="filterline"><button className={categoryFilter === 'all' ? 'chosen' : ''} onClick={() => setCategoryFilter('all')}>All images</button>{CATEGORIES.map(c => <button key={c.key} className={categoryFilter === c.key ? 'chosen' : ''} onClick={() => setCategoryFilter(c.key)}>{c.title}</button>)}</div>
             <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}{r.design && <span style={{ color: '#c9b48f' }}> · {designLabel(r.design)}</span>}</small>{r.verification === 'failed' && <small style={{ color: '#e5484d', display: 'block', fontWeight: 600 }}>{IMAGE_GENERATION_FAILED}</small>}{r.warning && r.verification !== 'failed' && <small style={{ color: '#e0b25a', display: 'block' }}>{r.warning}</small>}<div><button className={`approve ${r.approved ? 'approved' : ''}`} disabled={r.verification === 'failed'} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title={r.category === 'infographic' ? 'Regenerate with a new design' : 'Regenerate image'} onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
             {failedJobs.length > 0 && <section className="panel" aria-label="Images to retry">
@@ -530,7 +566,25 @@ function StudioApp({ onLogout }) {
             </section>}
             <div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Back to SKU settings</button><button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Export approved images</button></div></>}
           <ErrorText value={error} />
-          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. Uploaded White views and Dimension render locally. New White angles, Lifestyle, Infographic and Close-up use Gemini credits.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
+          {confirm && <div className="overlay"><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="create-dialog-title">
+            <button className="close" onClick={() => setConfirm(null)} aria-label="Close"><X size={19} /></button>
+            <Sparkles size={26} className="gold" />
+            <h2 id="create-dialog-title">{confirm.checking ? 'Checking image availability' : 'Start creating?'}</h2>
+            {confirm.error && <p role="alert">{confirm.error}</p>}
+            {confirm.unavailable > 0 && <p role="status">
+              Image generation is unavailable for {confirm.unavailable} of your {confirm.total} selections.
+              {confirm.total > confirm.unavailable && ' You can create the available images now.'}
+            </p>}
+            {!confirm.checking && !confirm.error && !confirm.unavailable && <p>
+              {confirm.products.length} SKU(s), {confirm.total} images. Uploaded White views and Dimension render locally. New White angles, Lifestyle, Infographic and Close-up use Gemini credits.
+            </p>}
+            <div className="dialog-actions">
+              <button className="secondary" onClick={() => setConfirm(null)}>Cancel</button>
+              {!confirm.checking && !confirm.error && confirm.total > confirm.unavailable && <button className="primary" onClick={generate}>
+                {confirm.unavailable ? `Create ${confirm.total - confirm.unavailable} available images` : 'Confirm & create'}
+              </button>}
+            </div>
+          </div></div>}
         </>}
       </div>
       <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => setPage('usage')}><BarChart3 size={19} /> Usage</button><button type="button" className={page === 'history' ? 'active' : ''} onClick={() => setPage('history')}><Layers size={19} /> Images</button></nav>

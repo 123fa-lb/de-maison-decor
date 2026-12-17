@@ -116,7 +116,7 @@ from urllib.parse import quote
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from PIL import Image, ImageOps, ImageDraw, ImageFont
 from backend.services.infographic_layout import compose_infographic
 from backend.services.maison_quality_v7 import prepare_neutral_source, full_bleed_square
@@ -147,6 +147,14 @@ from backend.services.infographic_prompt import build_infographic_verify_prompt,
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 router = APIRouter(prefix="/api/studio", tags=["Maison Studio"])
+
+
+@router.get("/generation-availability")
+def generation_availability():
+    return JSONResponse(
+        {"image_provider_configured": bool(gemini_client.configured_key())},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # DEMAISON_USAGE_METER_V1
