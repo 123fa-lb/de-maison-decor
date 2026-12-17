@@ -1,0 +1,169 @@
+"""Check generated catalog images against the seller's actual references before delivery."""
+
+import json
+import os
+import unicodedata
+from io import BytesIO
+
+import numpy as np
+from PIL import Image, ImageOps
+
+from backend.services import gemini_client, memory_guard, white_views
+from backend.services.generation_qa import run_quality_gate
+
+
+_IDENTITY = (
+    "Visible product identity matches the original photographs: same design, shapes, proportions, colors, finish, "
+    "parts, and distinct pieces. Look closely at handles, caps, decorations and attachments. A new viewing angle "
+    "can reveal a documented surface without changing the design. In a macro, parts outside the frame are allowed."
+)
+_CHECKS = {
+    "white": {
+        "identity": _IDENTITY + " Show the complete product or set once, with no added or missing pieces.",
+        "view": "The camera really shows the requested perspective, with a clean white backdrop.",
+        "distinct": "Compared with original 1 and every earlier White output, visible surface, foreshortening, "
+                    "depth or elevation proves a different camera view. Repositioning, rotation in the image plane, "
+                    "mirroring, and lighting changes alone do not count. For angle 1 compare prior outputs only.",
+    },
+    "closeup": {
+        "identity": _IDENTITY,
+        "framing": "This is an inspection-level close-up of real details. Reject a catalogue view showing complete "
+                   "items with empty margins around them. Details fill the frame and are sharp. Exact product "
+                   "features remain recognizable. It is fine for bodies or handles to continue off the edge.",
+        "group": "A single product has one clear detail. A set close-up shows recognizable detail from several real "
+                 "pieces together, from all pieces in a set of two to four. Do not count reflections or attached parts.",
+    },
+    "infographic": {
+        "identity": _IDENTITY + " Count the full products in the hero and reject full duplicates in detail insets.",
+        "spelling": "Read the actual letters in every heading, caption and label. Reject misspellings, missing "
+                    "letters, broken words, illegible text or text clipping. Do not mentally correct what you read.",
+        "copy": "If seller wording is supplied, it is rendered verbatim, with only typography and line breaks "
+                "changed. No extra editorial wording is present. Without seller wording, use short readable labels.",
+        "claims": "Every statement is supported by a visible feature or by an explicit seller fact. Features like "
+                  "wireless charging, exact materials, dimensions, or performance need explicit seller confirmation.",
+        "layout": "Detail insets show real partial features only. There are no arrows, leader lines or connectors.",
+    },
+}
+
+_CORRECTIONS = {
+    "identity": "Match the original product exactly, including the original parts, number of pieces and finishes.",
+    "view": "Move the camera to the requested perspective and use a white backdrop.",
+    "distinct": "Choose a visibly different camera position with physical depth and elevation, matching the target.",
+    "framing": "Move much closer until the real featured details fill the frame and product bodies extend beyond it.",
+    "group": "Use the actual number of products and show clear detail from multiple pieces when photographing a set.",
+    "spelling": "Use fewer and larger letters and copy the permitted wording letter by letter. Proofread every label.",
+    "copy": "Copy the supplied wording exactly with no added claims or editorial text.",
+    "claims": "Use only visible features and explicitly provided seller facts. Remove unsupported claims.",
+    "layout": "Use real partial feature insets without connectors, arrows or copies of the full product.",
+}
+
+
+def comparison_part(types, data):
+    """A small copy of a prior White result, used for review only."""
+    with Image.open(BytesIO(data)) as source:
+        if source.width * source.height > 4_000_000:
+            raise ValueError("White comparison image exceeds its pixel limit")
+        image = ImageOps.exif_transpose(memory_guard.draft(source, 768, always=True)).convert("RGB")
+    image.thumbnail((768, 768))
+    buf = BytesIO()
+    image.save(buf, "JPEG", quality=88)
+    return types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg")
+
+
+def _near_duplicate(candidate, comparisons):
+    # Compare the foreground as well as the canvas so a shared white backdrop cannot dominate the score.
+    def sample(image):
+        return np.asarray(ImageOps.pad(image.convert("RGB"), (128, 128), color="white"), dtype=np.int16)
+
+    current = sample(candidate)
+    for part in comparisons:
+        with Image.open(BytesIO(part.inline_data.data)) as other:
+            previous = sample(other)
+        foreground = np.minimum(current, previous).min(axis=2) < 225
+        if foreground.sum() >= 80 and np.abs(current - previous)[foreground].mean() < 3:
+            return True
+    return False
+
+
+def _normalized_copy(value):
+    text = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(text.translate(str.maketrans("‘’“”–—", "''\"\"--")).split())
+
+
+def _review(client, types, category, originals, candidate, comparisons, context, wording):
+    checks = _CHECKS[category]
+    if category == "white" and _near_duplicate(candidate, comparisons):
+        return {"checked": True, "passed": False, "issues": ["distinct"], "correction": _CORRECTIONS["distinct"]}
+
+    sections = [
+        f"Independently review a finished {category} image for a product catalogue.",
+        f"The first {len(originals)} images are the seller's original photos. The last image is the candidate.",
+    ]
+    if comparisons:
+        sections.append(f"The next {len(comparisons)} images after the originals are prior White outputs. Compare "
+                        "their viewpoints only. Never trust them for product identity or facts.")
+    sections.extend(f"{key}: {criterion}" for key, criterion in checks.items())
+    if context:
+        sections.append(context)
+    sections.append("Return true for each check only if the candidate satisfies it. Set certain=false if the photos "
+                    "or lettering are too unclear to make a reliable decision. Return JSON only.")
+    buf = BytesIO()
+    candidate.thumbnail((1600, 1600))
+    candidate.save(buf, "JPEG", quality=94)
+    fields = [*checks, "certain"]
+    properties = {field: types.Schema(type="BOOLEAN") for field in fields}
+    if category == "infographic":
+        sections.append("Also return visible_text: a verbatim transcription of all editorial text in reading order, "
+                        "including mistakes. Exclude index numbers used as layout markers and lettering physically "
+                        "on the product. Do not silently restore letters or copy them from the seller wording.")
+        properties["visible_text"] = types.Schema(type="STRING")
+    response = gemini_client.generate_content(
+        client.models,
+        model=os.getenv("GEMINI_ANALYSIS_MODEL", "").strip() or "gemini-2.5-flash",
+        contents=[types.Content(role="user", parts=[
+            *originals, *comparisons, types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
+            types.Part.from_text(text="\n".join(sections)),
+        ])],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json", temperature=0,
+            response_schema=types.Schema(type="OBJECT", required=list(properties), properties=properties),
+        ),
+    )
+    verdict = json.loads(response.text or "null")
+    if not isinstance(verdict, dict) or any(type(verdict.get(field)) is not bool for field in fields):
+        return {"checked": False, "passed": False, "issues": ["invalid_review"]}
+    if not verdict["certain"]:
+        return {"checked": False, "passed": False, "issues": ["uncertain_review"]}
+    if category == "infographic":
+        visible_text = verdict.get("visible_text")
+        if not isinstance(visible_text, str):
+            return {"checked": False, "passed": False, "issues": ["invalid_transcription"]}
+        verdict["spelling"] = verdict["spelling"] and bool(visible_text.strip())
+        if wording:
+            verdict["copy"] = verdict["copy"] and _normalized_copy(visible_text) == _normalized_copy(wording)
+    issues = [key for key in checks if not verdict[key]]
+    return {"checked": True, "passed": not issues, "issues": issues,
+            "correction": " ".join(_CORRECTIONS[key] for key in issues)}
+
+
+def check_generated(label, client, types, model, config, parts, result_bytes, response, *, category,
+                    originals, comparisons=(), variation=1, set_expected=False, feature="", wording="", note=""):
+    context = ""
+    wording = wording.strip()[:600]
+    if category == "white":
+        title, position = white_views.ANGLES[variation]
+        context = f"Requested White angle {variation}, {title}: {position}."
+    elif category == "closeup" and set_expected:
+        context = "The seller references show a set. Require a grouped close-up of its pieces."
+    elif category == "closeup" and feature:
+        context = f"The intended real feature is {feature}. Check that the image is a close-up of that feature."
+    elif category == "infographic":
+        context = (f"Seller wording to compare character by character: {wording or '(none)'}\n"
+                   f"Seller notes to use as the only source for non-visible facts: {note.strip()[:600] or '(none)'}")
+
+    result, _, report, _ = run_quality_gate(
+        label, client, types, model, config, parts, result_bytes, response,
+        lambda candidate: _review(client, types, category, originals, candidate, comparisons, context, wording),
+        require_pass=True,
+    )
+    return result if report["final"] in ("accepted", "retry_used") else None

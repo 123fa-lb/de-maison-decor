@@ -55,9 +55,13 @@ are partly cropped by the frame. Ignore reflections, attached parts, packaging, 
 product. Separate spoons, forks, ladles, bowls, or vases can form a set.
 
 If multiple distinct products are clearly visible as a set, reply with only a JSON object:
-{"product_scope":"set","visible_items":2,"category":"utensils"}
+{"product_scope":"set","visible_items":2,"category":"utensils","image_index":0,"box_2d":[0,0,0,0]}
 Use the number of independently identifiable items visible together, and select the category
-"utensils", "candle", "bowl", "vase", or "generic". If the references clearly show one product, follow the feature
+"utensils", "candle", "bowl", "vase", or "generic". Choose the clearest source image and a tight box around real
+details from several pieces together. Coordinates are [ymin,xmin,ymax,xmax], normalized to 0–1000. Crop long bodies
+and handles on purpose. For flatware, center the box on the bowls, tines, necks, and the beginning of the real handle
+textures, with recognizable detail on each piece. Never choose a box containing the full catalogue composition.
+If there is no useful group crop in the originals, omit box_2d. If the references clearly show one product, follow the feature
 instructions below and add "product_scope":"single" to the JSON. If the scope is unclear, return only
 {"product_scope":"uncertain"} without choosing a feature.
 """
@@ -115,7 +119,7 @@ def parse_analysis(text, n_images):
         return None
 
 
-def feature_crop(images, analysis, out_min=1024, out_max=2048):
+def feature_crop(images, analysis, out_min=1024, out_max=2048, *, context_scale=1.30):
     """
     Build a square reference crop that fully contains the feature box with generous
     context (feature ~75 percent of the crop). Returns (PIL.Image or None, info).
@@ -137,7 +141,7 @@ def feature_crop(images, analysis, out_min=1024, out_max=2048):
     # Square window around the feature. It may be larger than the photo (wide or tall
     # features such as a long rim): the part outside the photo is filled with the
     # photo's own backdrop colour, so the feature is never cut off.
-    side = max(bw, bh) * 1.30
+    side = max(bw, bh) * context_scale
     side = max(side, 0.22 * min(w, h))
     cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
     left = cx - side / 2.0
@@ -321,7 +325,7 @@ def verify_candidate(client, types, images, cand, model):
     return ok, {"confidence": conf, "issue": _clean(data.get("issue"), 100)}
 
 
-def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=False):
+def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=False, known_set=False):
     """
     Returns a verified feature, a set classification when detect_set is enabled, or None.
     Never raises. At most 1 analysis + MAX_VERIFY verification text requests.
@@ -330,6 +334,8 @@ def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=Fals
         prompt = ANALYSIS_PROMPT
         if detect_set:
             prompt = SET_CHECK_PROMPT + "\n\n" + ANALYSIS_PROMPT.partition("\n\n")[2]
+        if known_set:
+            prompt = SET_CHECK_PROMPT + "\nThe seller's references are a set. Return the set JSON only."
         if note and note.strip():
             prompt += "\nSeller note (context only): " + _clean(note, 300)
         response = client.models.generate_content(
@@ -339,7 +345,7 @@ def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=Fals
             config=types.GenerateContentConfig(response_mime_type="application/json",
                                                temperature=0.2),
         )
-        if detect_set:
+        if detect_set or known_set:
             match = re.search(r"\{.*\}", getattr(response, "text", None) or "", re.S)
             try:
                 scope = json.loads(match.group(0)) if match else {}
@@ -351,8 +357,9 @@ def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=Fals
                     category = scope.get("category")
                     if category not in ("utensils", "candle", "bowl", "vase"):
                         category = "generic"
-                    return {"product_scope": "set", "category": category}
-            if not isinstance(scope, dict) or scope.get("product_scope") != "single":
+                    crop = parse_analysis(json.dumps({**scope, "feature_name": "group detail"}), len(ref_parts))
+                    return {**(crop or {}), "product_scope": "set", "category": category, "visible_items": count}
+            if known_set or not isinstance(scope, dict) or scope.get("product_scope") != "single":
                 return None
         usage = getattr(response, "usage_metadata", None)
         cands = parse_candidates(getattr(response, "text", None), len(ref_parts))

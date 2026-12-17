@@ -87,6 +87,7 @@ async def archive_generated_image(request, call_next):
     response = await call_next(request)
     routes = ("/api/studio/generate", "/api/studio/compose-local", "/api/maison/generate")
     if (request.method != "POST" or request.url.path not in routes or response.status_code != 200
+            or response.headers.get("X-DeMaison-Review") == "failed"
             or not response.headers.get("content-type", "").startswith("image/jpeg")):
         return response
 

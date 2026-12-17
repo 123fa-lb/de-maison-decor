@@ -1,0 +1,166 @@
+"""Regression coverage for generation, quality checks, usage, and image history."""
+
+import json
+import os
+import unittest
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from google.genai import types
+from PIL import Image, ImageDraw
+
+from backend import auth, image_history
+from backend.main import app
+from backend.services import client_messages, gemini_client, studio_generator
+
+
+def product_photo(color, box=(104, 94, 290, 300), set_photo=False):
+    image = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle(box, radius=18, fill=color)
+    if set_photo:
+        draw.rounded_rectangle((315, 130, 365, 310), radius=12, fill="saddlebrown")
+    output = BytesIO()
+    image.save(output, "JPEG", quality=95)
+    return output.getvalue()
+
+
+def response_for(part):
+    return types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=[part]))],
+        usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=12, candidates_token_count=20),
+    )
+
+
+class CatalogQualityTests(unittest.TestCase):
+    def setUp(self):
+        self.photo = product_photo("dimgray")
+        self.output = product_photo("sienna", (86, 116, 320, 264))
+        self.model_calls = []
+        self.replies = []
+        self.enterContext(patch.dict(os.environ, {
+            "GEMINI_API_KEY": "offline-fixture", "DEMAISON_QA_RETRY": "0", "DEMAISON_LOW_MEMORY": "1",
+            "DEMAISON_CLOSEUP_ANALYSIS": "0", "DEMAISON_PRODUCT_COUNT": "1",
+        }))
+        self.enterContext(patch.object(auth, "current_user", return_value={"username": "test"}))
+        self.record = self.enterContext(patch.object(studio_generator, "maison_record"))
+        self.store = self.enterContext(patch.object(image_history, "_store"))
+        self.connect = self.enterContext(patch.object(gemini_client, "connect", return_value=SimpleNamespace(
+            models=SimpleNamespace(generate_content=self.generate_content), close=lambda: None,
+        )))
+        self.client = TestClient(app, headers={"Origin": "http://localhost:5173"})
+        self.addCleanup(self.client.close)
+
+    def generate_content(self, **kwargs):
+        self.model_calls.append(kwargs)
+        self.assertTrue(self.replies, "Unexpected Gemini call")
+        value = self.replies.pop(0)
+        if isinstance(value, bytes):
+            return response_for(types.Part.from_bytes(data=value, mime_type="image/jpeg"))
+        return response_for(types.Part.from_text(text=json.dumps(value)))
+
+    def submit(self, category, comparisons=(), source=None, **options):
+        files = [("files", ("product.jpg", source or self.photo, "image/jpeg"))]
+        files += [("white_comparisons", (f"white-{i}.jpg", photo, "image/jpeg"))
+                  for i, photo in enumerate(comparisons)]
+        return self.client.post("/api/studio/generate", data={"category": category, **options}, files=files)
+
+    def assert_rejected(self, response):
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"detail": client_messages.GENERATION_FAILED})
+        self.assertFalse(self.record.call_args.args[3])
+        self.store.assert_not_called()
+
+    def test_white_rejects_changed_parts_with_usage_record(self):
+        self.replies = [self.output, {"identity": False, "distinct": True, "view": True, "certain": True}]
+
+        self.assert_rejected(self.submit("white", variation=2))
+        self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 2)
+
+    def test_white_rejects_duplicate_of_earlier_view_without_another_call(self):
+        self.replies = [self.output]
+
+        self.assert_rejected(self.submit("white", comparisons=[self.output], variation=3))
+        self.assertEqual(len(self.model_calls), 1)
+
+    def test_white_checks_other_views_separately_from_originals(self):
+        self.replies = [self.output, {"identity": True, "distinct": True, "view": True, "certain": True}]
+
+        response = self.submit("white", comparisons=[self.photo], variation=2)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["X-DeMaison-History"], "saved")
+        generated, reviewed = self.model_calls
+        self.assertEqual(len(generated["contents"][0].parts), 2)
+        review_parts = reviewed["contents"][0].parts
+        self.assertEqual(len(review_parts), 4)
+        self.assertIn("prior White outputs", review_parts[-1].text)
+
+    def test_multi_closeup_uses_group_crop_and_rejects_catalog_framing(self):
+        self.replies = [
+            {"product_scope": "set", "visible_items": 2, "category": "generic", "image_index": 0,
+             "box_2d": [330, 240, 560, 925]},
+            self.output,
+            {"identity": True, "framing": False, "group": True, "certain": True},
+        ]
+        with patch.dict(os.environ, {"DEMAISON_CLOSEUP_ANALYSIS": "1"}):
+            result = self.submit("closeup", source=product_photo("dimgray", set_photo=True), set_count="2")
+
+        self.assert_rejected(result)
+        self.assertEqual(len(self.model_calls), 3)
+        image_parts = self.model_calls[1]["contents"][0].parts
+        self.assertEqual(len(image_parts), 3)
+        self.assertIn("real tight crop", image_parts[-1].text)
+        self.assertIn("grouped close-up", self.model_calls[2]["contents"][0].parts[-1].text)
+
+    def test_infographic_transcription_catches_typo_even_with_positive_flags(self):
+        self.replies = [self.output, {
+            "identity": True, "spelling": True, "copy": True, "claims": True, "layout": True, "certain": True,
+            "visible_text": "ONYX LAMP NATURAL FISFIURES",
+        }]
+
+        self.assert_rejected(self.submit("infographic", infographic_text="Onyx Lamp\nNatural Fissures"))
+        self.assertEqual(self.model_calls[0]["config"].image_config.aspect_ratio, "1:1")
+
+    def test_inconclusive_review_cannot_archive(self):
+        self.replies = [self.output, {"certain": False}]
+
+        self.assert_rejected(self.submit("closeup"))
+
+    def test_corrective_retry_requires_a_pass_and_counts_all_four_calls(self):
+        first = {"identity": False, "framing": False, "group": True, "certain": True}
+        second = {**first, "identity": True}
+        self.replies = [self.output, first, self.output, second]
+        with patch.dict(os.environ, {"DEMAISON_QA_RETRY": "1"}):
+            self.assert_rejected(self.submit("closeup"))
+        self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 4)
+        self.assertIn("Move much closer", self.model_calls[2]["contents"][0].parts[-1].text)
+
+    def test_default_corrective_retry_archives_only_the_passing_result(self):
+        first = {"identity": True, "framing": False, "group": True, "certain": True}
+        improved = product_photo("sienna", (0, 85, 340, 300))
+        self.replies = [self.output, first, improved, {**first, "framing": True}]
+        with patch.dict(os.environ):
+            del os.environ["DEMAISON_QA_RETRY"]
+            result = self.submit("closeup")
+
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["X-DeMaison-History"], "saved")
+        self.store.assert_called_once()
+        self.assertEqual(self.store.call_args.args[0], result.content)
+        self.assertTrue(self.record.call_args.args[3])
+        self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 4)
+
+    def test_original_white_and_dimension_do_not_contact_provider(self):
+        icon = product_photo("dimgray", set_photo=True)
+        items = json.dumps([{"name": "Item A", "length": "20", "width": "8"},
+                            {"name": "Item B", "length": "16", "width": "5"}])
+        for category, data in (("white", {}), ("dimension", {"width": "32"}),
+                               ("dimension", {"source": icon, "items_json": items})):
+            with self.subTest(category=category, data=list(data)):
+                result = self.submit(category, **data)
+                self.assertEqual(result.status_code, 200, result.text[:300] if not result.is_success else "")
+                self.assertEqual(result.headers["X-DeMaison-History"], "saved")
+                self.assertEqual(self.record.call_args.kwargs["provider_calls"], [])
+        self.connect.assert_not_called()

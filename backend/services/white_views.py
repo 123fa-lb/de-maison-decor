@@ -71,12 +71,16 @@ def build_white_prompt(variation, identity="", note="", *, reference_angle=0):
         "Render a distinct camera position showing the requested perspective and depth.",
         "For a single reference, use it as the product identity and make the new view visibly distinct from it.",
         "When an unlabelled reference already matches the target, use a distinct nearby camera position.",
-        "Keep natural proportions. Avoid rotating, flipping or warping the reference photo to imitate a new angle.",
+        "Show the angle through changed visible surfaces, depth and foreshortening, even on a round product. "
+        "Do not rotate, flip, or warp the reference photo to imitate a new angle.",
     ] if part))
     if identity:
         sections.append(identity)
-    sections.append("UNSEEN SURFACES\n- Surfaces that are not visible in any photograph are unknown: keep them plain and "
-                    "consistent with the visible design; never invent markings, logos, engravings, joints or parts.")
+    sections.append("PARTS AND UNSEEN SURFACES\n- Inspect every visible part before rendering, including its outline, "
+                    "placement, and attachment. Keep handles, caps, supports, hardware and decorations exactly as "
+                    "photographed. Never replace them with a more typical design for this product type. Only the "
+                    "camera moves. Keep unseen surfaces plain and consistent with the photo; never invent markings, "
+                    "logos, engravings, joints or parts to make an angle look different.")
     cleaned = " ".join(str(note or "").split())[:400]
     if cleaned:
         sections.append("SELLER NOTES (facts only, never shown as text): " + cleaned)

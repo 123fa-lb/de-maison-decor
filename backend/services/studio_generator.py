@@ -129,7 +129,7 @@ from backend.services.closeup_crop import finalize_closeup, assess_closeup
 from backend.services.infographic_prompt import build_infographic_prompt, resolve_theme, design_recipe
 from backend.services.lifestyle_scale import plan_lifestyle_scale, build_lifestyle_prompt, parse_dimensions_cm, verify_lifestyle_result, qa_warning_header
 from backend.services.generation_qa import run_quality_gate, gate_enabled
-from backend.services.closeup_analysis import verify_closeup_result
+from backend.services import catalog_quality
 # DEMAISON_SINGLE_DIMENSION_V1: one authoritative single-product dimension prompt (+ optional blind check)
 from backend.services import dimension_prompt as single_dim
 # DEMAISON_MULTI_DIM_CANVAS_V1 / DEMAISON_PRODUCT_COUNT_V1 (local, free)
@@ -143,7 +143,6 @@ from backend.usage import record as maison_record
 from backend.services import product_identity
 from backend.services import closeup_multi
 from backend.services import white_views
-from backend.services.infographic_prompt import build_infographic_verify_prompt, compare_infographic
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 router = APIRouter(prefix="/api/studio", tags=["Maison Studio"])
@@ -1135,9 +1134,9 @@ def _review_state(category, multi_verdict, single_dim_status, infographic_check,
         status = multi_verdict.status if multi_verdict is not None else single_dim_status
         return cm.status({"passed": "ready", "failed": "failed"}.get(status, "review"))
     if category == "infographic":
-        return cm.status("failed" if infographic_check == "failed" else "review")
+        return cm.status("ready" if infographic_check == "passed" else "review")
     if category == "white":
-        return cm.status("review")
+        return cm.status("ready" if qa_header == "accepted" else "review")
     if category == "lifestyle":
         if product_set is not None and not product_set.confident:
             return cm.status("review")
@@ -1186,6 +1185,7 @@ async def generate(
     reference_angle: int = Form(0),
     # The seller's own infographic wording (also merged into the note by the frontend).
     infographic_text: str = Form(""),
+    white_comparisons: list[UploadFile] | None = File(None),
 
 ):
 
@@ -1281,6 +1281,15 @@ async def generate(
     try:
 
         parts = []
+        comparison_parts = []
+        if category == "white" and white_comparisons:
+            if len(white_comparisons) > len(white_views.ANGLES) - 1:
+                raise HTTPException(422, cm.GENERATION_FAILED)
+            for upload in white_comparisons:
+                data = await upload.read(4 * 1024 * 1024 + 1)
+                if not data or len(data) > 4 * 1024 * 1024:
+                    raise HTTPException(422, cm.GENERATION_FAILED)
+                comparison_parts.append(await asyncio.to_thread(catalog_quality.comparison_part, types, data))
 
         for file_index, file in enumerate(files):
 
@@ -1335,6 +1344,8 @@ async def generate(
                     )
 
                 )
+
+        original_parts = tuple(parts)
 
         # DEMAISON_MULTI_DIM_CANVAS_V1: send the prepared white canvas (products unchanged, margins for the
         # measurements) instead of the raw photo; prompt coordinates refer to this canvas.
@@ -1794,57 +1805,62 @@ Generate ONE clean dimension image using Gemini.
         # a reference crop for the single paid image request. Any failure falls back to
         # the single-request prompt. Disable with DEMAISON_CLOSEUP_ANALYSIS=0.
         closeup_mode = "multi-product" if closeup_is_multi else ("auto" if closeup_scope_unknown else "single")
-        closeup_qa_ctx = None  # DEMAISON_FIX_V4: (analysis, reference image) for the result check
+        closeup_feature = ""
         if category == "closeup":
             # Optional: use a different (e.g. higher-resolution) image model for Close-up ONLY.
             closeup_model_override = os.getenv("GEMINI_CLOSEUP_IMAGE_MODEL", "").strip()
             if closeup_model_override:
                 model = closeup_model_override
-        if category == "closeup" and not closeup_is_multi and os.getenv("DEMAISON_CLOSEUP_ANALYSIS", "1").strip() != "0":
+        if category == "closeup" and os.getenv("DEMAISON_CLOSEUP_ANALYSIS", "1").strip() != "0":
             try:
                 analysis = await asyncio.to_thread(analyze_feature,
-                    client, types, list(parts[:-1]),
+                    client, types, original_parts,
                     os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(), note,
-                    detect_set=closeup_scope_unknown,
+                    detect_set=closeup_scope_unknown, known_set=closeup_is_multi,
                 )
-                if analysis and analysis.get("product_scope") == "set":
-                    closeup_mode = "multi-product"
-                    parts[-1] = types.Part.from_text(text=closeup_multi.build_multi_closeup_prompt(
-                        note, product_set, seller_names, len(files), category=analysis["category"],
-                    ))
-                elif analysis:
+                group = bool(analysis and analysis.get("product_scope") == "set")
+                crop_part = None
+                if analysis and analysis.get("box_2d"):
                     # Decode the high-resolution copy of only the reference chosen by the analysis.
-                    source_index = min(analysis["image_index"], len(files) - 1)
+                    source_index = analysis["image_index"]
                     upload = files[source_index]
                     await upload.seek(0)
                     reference_bytes = await upload.read(20 * 1024 * 1024 + 1)
                     with Image.open(BytesIO(reference_bytes)) as source:
                         full_ref = ImageOps.exif_transpose(memory_guard.draft(source, 3000, always=True)).convert("RGB")
                     full_ref.thumbnail((3000, 3000))
-                    crop_img, crop_info = feature_crop([full_ref], {**analysis, "image_index": 0})
-                    if crop_img is not None:
-                        crop_info["source_image"] = source_index
+                    crop_img, crop_info = feature_crop([full_ref], {**analysis, "image_index": 0},
+                                                       context_scale=1.05 if group else 1.30)
                     if crop_img is not None:
                         crop_buf = BytesIO()
                         crop_img.save(crop_buf, "JPEG", quality=95)
                         crop_part = types.Part.from_bytes(data=crop_buf.getvalue(), mime_type="image/jpeg")
+                        print(f"[MAISON STUDIO] {sku}/closeup crop reference={source_index}: {crop_info}", flush=True)
+                    del full_ref, reference_bytes, crop_img
+                if group:
+                    closeup_is_multi = True
+                    closeup_mode = "multi-product"
+                    if crop_part is not None:
+                        parts.insert(0, crop_part)
+                        closeup_mode = "multi-product+crop"
+                    parts[-1] = types.Part.from_text(text=closeup_multi.build_multi_closeup_prompt(
+                        note, product_set, seller_names, len(files), category=analysis["category"],
+                        has_crop=crop_part is not None, visible_items=analysis["visible_items"],
+                    ))
+                elif analysis:
+                    closeup_feature = analysis["feature_name"]
+                    closeup_mode = "analysis"
+                    if crop_part is not None:
                         if os.getenv("DEMAISON_CLOSEUP_INCLUDE_FULL_REFS", "1").strip() == "1":
                             parts.insert(0, crop_part)
                             closeup_mode = "analysis+crop"
                         else:
-                            # DEFAULT: send ONLY the feature crop. Full-product photos pull the
-                            # model toward a whole-product portrait, so they are left out.
                             parts[:] = [crop_part, parts[-1]]
                             closeup_mode = "crop-only"
-                    else:
-                        closeup_mode = "analysis"
-                    closeup_qa_ctx = (analysis, crop_img if crop_img is not None else full_ref)
-                    del full_ref, reference_bytes
-                    print(f"[MAISON STUDIO] {sku}/closeup feature={analysis['feature_name']!r} mode={closeup_mode} crop={crop_info}", flush=True)
                     parts[-1] = types.Part.from_text(
                         text=build_closeup_prompt(
                             note, analysis,
-                            has_crop=crop_img is not None,
+                            has_crop=crop_part is not None,
                             crop_only=(closeup_mode == "crop-only"),
                         )
                     )
@@ -1877,18 +1893,16 @@ Generate ONE clean dimension image using Gemini.
             parts[-1] = types.Part.from_text(text=prompt)
         # DEMAISON_FIX_V4_LIFESTYLE_END
         # DEMAISON_CLOSEUP_V40_CONFIG_START
-        # Close-up only: ask the model for a native 1:1 canvas so no local crop or
-        # padding is needed. Building the config is a local operation (no API call);
-        # if the installed google-genai SDK lacks ImageConfig, the original config is used.
+        # Ask Gemini for a native 1:1 canvas. Older SDKs can still use the default config.
         config = types.GenerateContentConfig(
             response_modalities=["IMAGE", "TEXT"],
         )
-        if category == "closeup":
+        if category in ("white", "lifestyle", "infographic", "closeup"):
             try:
                 image_config_cls = getattr(types, "ImageConfig", None)
                 if image_config_cls is not None:
                     # Flash 2.5 supports aspect ratio but uses a fixed output resolution.
-                    size_opt = os.getenv("DEMAISON_CLOSEUP_IMAGE_SIZE", "").strip()
+                    size_opt = os.getenv("DEMAISON_CLOSEUP_IMAGE_SIZE", "").strip() if category == "closeup" else ""
                     img_kwargs = {"aspect_ratio": "1:1"}
                     if size_opt and model.removeprefix("models/") != "gemini-2.5-flash-image":
                         img_kwargs["image_size"] = size_opt
@@ -1897,7 +1911,7 @@ Generate ONE clean dimension image using Gemini.
                         image_config=image_config_cls(**img_kwargs),
                     )
             except Exception as cfg_exc:
-                print(f"[MAISON STUDIO] {sku}/closeup: aspect_ratio config unavailable ({cfg_exc}); using default", flush=True)
+                print(f"[MAISON STUDIO] {sku}/{category}: aspect_ratio config unavailable ({cfg_exc}); using default", flush=True)
                 config = types.GenerateContentConfig(
                     response_modalities=["IMAGE", "TEXT"],
                 )
@@ -1957,10 +1971,22 @@ Generate ONE clean dimension image using Gemini.
         result_bytes = gemini_client.first_image_bytes(response)
         if not result_bytes:
             raise gemini_client.NoImageError("Gemini returned no final image")
-        # DEMAISON_QA_GATE_V1_START (Lifestyle + Close-up only; infographic connectors are handled below)
+        # Catalogue outputs must pass review before returning a JPEG that history can save.
         qa_header = None
         qa_warnings = None
         qa_extra_usage = (0, 0)
+        if category in ("white", "closeup", "infographic"):
+            result_bytes = await asyncio.to_thread(
+                catalog_quality.check_generated, f"{sku}/{category} #{variation}", client, types, model,
+                config, parts, result_bytes, response, category=category, originals=original_parts,
+                comparisons=comparison_parts, variation=variation, set_expected=closeup_is_multi,
+                feature=closeup_feature, wording=infographic_text, note=note,
+            )
+            if result_bytes is None:
+                raise HTTPException(422, cm.GENERATION_FAILED)
+            qa_header = "accepted"
+            if category == "infographic":
+                infographic_check = "passed"
         if multi_items is not None:
             # DEMAISON_MULTI_DIM_CANVAS_V1: FREE deterministic checks of the result against the prepared canvas
             # (count, shapes, every length line's coverage, labels), then the ORIGINAL product pixels are
@@ -2004,42 +2030,14 @@ Generate ONE clean dimension image using Gemini.
             qa_header = "dimension_review_" + single_dim_status
             if _sd_issues:
                 qa_warnings = re.sub(r"[^\x20-\x7e]", "?", "Dimension review: " + "; ".join(_sd_issues[:5]))[:240]
-        if category == "infographic" and product_set is not None and not product_set.confident:
-            qa_warnings = product_count.warning(product_set)
-        if category == "infographic" and os.getenv("DEMAISON_INFOGRAPHIC_VERIFY", "0").strip() == "1":
-            # OPTIONAL (off by default): ONE blind text-only count/arrow check. Never regenerates.
-            try:
-                _iv = await asyncio.to_thread(client.models.generate_content,
-                    model=os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
-                    contents=[types.Content(role="user", parts=[
-                        parts[0], types.Part.from_bytes(data=result_bytes, mime_type="image/png" if result_bytes[:4] == b"\x89PNG" else "image/jpeg"),
-                        types.Part.from_text(text=build_infographic_verify_prompt())])],
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0))
-                import json as _json
-                _iv_issues = compare_infographic(_json.loads(getattr(_iv, "text", "") or ""),
-                                                 product_set.count if product_set is not None and product_set.confident else 0)
-                infographic_check = "failed" if _iv_issues else "passed"
-            except Exception:
-                infographic_check, _iv_issues = "unavailable", ["the infographic check could not be completed"]
-            if _iv_issues:
-                qa_warnings = re.sub(r"[^\x20-\x7e]", "?", "; ".join(w for w in (qa_warnings or "", "Infographic check: " + "; ".join(_iv_issues[:4])) if w))[:240]
-        if category in ("lifestyle", "closeup") and gate_enabled():
+        if category == "lifestyle" and lifestyle_ctx and gate_enabled():
             _qa_model = os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip()
-            _verify = None
-            if category == "lifestyle" and lifestyle_ctx:
-                _verify = lambda im: verify_lifestyle_result(
-                    client, types, _qa_model, lifestyle_ref_parts, im, lifestyle_ctx["size"])
-            elif category == "closeup" and closeup_qa_ctx and closeup_qa_ctx[1] is not None:
-                _verify = lambda im: verify_closeup_result(
-                    client, types, _qa_model, closeup_qa_ctx[1], im, closeup_qa_ctx[0])
-            if _verify is not None:
-                result_bytes, response, _qa_report, qa_extra_usage = await asyncio.to_thread(run_quality_gate,
-                    f"{sku}/{category}", client, types, model, config, parts,
-                    result_bytes, response, _verify,
-                )
-                qa_header = str(_qa_report.get("final", ""))[:60]
-                if category == "lifestyle":
-                    qa_warnings = qa_warning_header(_qa_report)
+            result_bytes, response, _qa_report, qa_extra_usage = await asyncio.to_thread(
+                run_quality_gate, f"{sku}/{category}", client, types, model, config, parts, result_bytes, response,
+                lambda im: verify_lifestyle_result(client, types, _qa_model, lifestyle_ref_parts, im, lifestyle_ctx["size"]),
+            )
+            qa_header = str(_qa_report.get("final", ""))[:60]
+            qa_warnings = qa_warning_header(_qa_report)
         # DEMAISON_QA_GATE_V1_END
         closeup_qa_header = None
         with Image.open(BytesIO(result_bytes)) as generated:

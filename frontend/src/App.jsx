@@ -294,6 +294,13 @@ function StudioApp({ onLogout }) {
       form.append('angle_source', uploadedView?.source || 'generated');
       const referenceAngle = ranked.length > 1 && preferred ? angleRank(preferred) : 99;
       if (referenceAngle !== 99) form.append('reference_angle', String(referenceAngle));
+      if (!uploadedView) {
+        for (const view of opts.whiteViews || []) {
+          if (view.productId === p.id && view.category === 'white' && view.number !== number && view.verification !== 'failed') {
+            form.append('white_comparisons', view.blob, `white-${view.number}.jpg`);
+          }
+        }
+      }
     }
     const sourceFiles = preferred ? [preferred, ...ranked.filter(f => f !== preferred)] : [];
     sourceFiles.slice(0, 6).forEach(f => form.append('files', f, f.name));
@@ -301,9 +308,6 @@ function StudioApp({ onLogout }) {
     const extraInstructions = [];
     if (p.autoColourCorrection) {
       extraInstructions.push('Correct minor uneven colour, fading or discoloration in the product photo. Keep the original material, natural texture, design, and intended product colour unchanged. Do not change the product shape or details.');
-    }
-    if (type === 'infographic' && p.infographicText?.trim()) {
-      extraInstructions.push('For this infographic, use ONLY the following client-provided wording for visible text. Do not invent specifications, measurements, claims, or additional text: ' + p.infographicText.trim());
     }
     const combinedNote = [p.note, ...extraInstructions].filter(Boolean).join('\n');
     form.append('category', type); form.append('sku', p.sku); form.append('note', type === 'dimension' && p.multiItem ? [p.dimensionNote, combinedNote].filter(Boolean).join('\n') : combinedNote);
@@ -390,7 +394,7 @@ function StudioApp({ onLogout }) {
           if (unavailable && key === 'white' && !uploadedWhiteView(p.files, number)) continue;
           setMessage([p.sku, category.title, number + '/' + p.counts[key]].join(' · '));
           try {
-            const blob = await requestImage(p, key, number);
+            const blob = await requestImage(p, key, number, { whiteViews: made });
             made.push(makeResult(p, category, number, blob, key === 'infographic' ? number - 1 : undefined));
             setResults([...made]);
             window.dispatchEvent(new Event('maison-history-updated'));
@@ -417,7 +421,7 @@ function StudioApp({ onLogout }) {
     setWorking(true); setError('');
     try {
       const designIndex = job.category.key === 'infographic' ? job.number - 1 : undefined;
-      const blob = await requestImage(p, job.category.key, job.number, { designIndex, regeneration: true });
+      const blob = await requestImage(p, job.category.key, job.number, { designIndex, regeneration: true, whiteViews: results });
       const item = makeResult(p, job.category, job.number, blob, designIndex, job.id);
       setResults(old => [...old, item]);
       setFailedJobs(old => old.filter(failed => failed.id !== job.id));
@@ -437,7 +441,7 @@ function StudioApp({ onLogout }) {
     const category = CATEGORIES.find(c => c.key === item.category);
     const designIndex = item.category === 'infographic' ? (item.designIndex ?? item.number - 1) + 1 : undefined;
     try {
-      const blob = await requestImage(p, item.category, item.number, { designIndex, regeneration: true });
+      const blob = await requestImage(p, item.category, item.number, { designIndex, regeneration: true, whiteViews: results });
       const updated = makeResult(p, category, item.number, blob, designIndex, item.id);
       setResults(old => old.map(r => r.id === item.id ? updated : r));
       setTimeout(() => releaseUrl(item.url), 1000);

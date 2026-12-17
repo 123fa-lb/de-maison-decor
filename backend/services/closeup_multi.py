@@ -85,7 +85,8 @@ def is_multi(count_result=None, item_names=None, set_count=0):
     ))
 
 
-def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_refs=1, category=None):
+def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_refs=1, category=None, *,
+                               has_crop=False, visible_items=0):
     from backend.services.product_identity import parse_item_names, references_rule
     names = parse_item_names(item_names)
     cat = category if category in ARRANGE else category_of(note, item_names)
@@ -95,7 +96,8 @@ def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_re
         "WHAT THIS IMAGE IS\n- A combined close-up of SEVERAL ORIGINAL PIECES of the set together - NOT a zoom into one "
         "single product and NOT a full catalogue shot of the whole set.\n- " + ARRANGE[cat] + "\n- The camera is close: "
         "the important portions fill the frame - " + FOCUS[cat] + ".\n- Frame tightly enough that at least one piece "
-        "extends beyond the frame. Keep each featured detail sharp and fully visible. Use the reference set to choose "
+        "extends beyond the frame. The camera must not zoom out to include complete bodies or handles. Keep each "
+        "featured detail sharp and fully visible. Use the reference set to choose "
         "the pieces for this composition; open space around every complete piece would be a catalogue shot. "
         "For cutlery, keep the utensils parallel on a diagonal: several polished bowls or working ends should be "
         "recognizable, and long handles can leave the frame. Preserve each piece's finish and handle pattern.",
@@ -111,6 +113,9 @@ def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_re
         "NO GRAPHICS\n- No text, labels, logos, arrows, lines, circles, insets, borders or icons. One single photograph, "
         "not a collage.",
     ]
+    if has_crop:
+        sections.insert(1, "IMAGE ORDER: the first image is a real tight crop for framing. Follow its scale closely. "
+                        "The remaining images show the original set for identity only. Do not zoom out to their framing.")
     if names:
         sections.append("REAL SET PIECES (identity reference): " + "; ".join(names) + ".")
     elif count_result is not None and count_result.is_set:
@@ -121,6 +126,8 @@ def build_multi_closeup_prompt(note="", count_result=None, item_names=None, n_re
     elif count_result is not None and count_result.cropped_set and count_result.count <= 4:
         sections.append("Include each distinct piece recognizable in the cropped reference. Keep visible details sharp "
                         "and let the parts already off frame stay off frame.")
+    elif 2 <= visible_items <= 4:
+        sections.append(f"Show recognizable portions of all {visible_items} real pieces without zooming out.")
     cleaned = " ".join(str(note or "").split())[:400]
     if cleaned:
         sections.append("SELLER NOTES (facts only, never shown as text): " + cleaned)
