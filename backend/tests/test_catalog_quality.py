@@ -18,7 +18,11 @@ from backend import auth, image_history
 from backend.main import app
 from backend.services import client_messages, gemini_client, studio_generator
 from backend.services.closeup_crop import is_uncropped_white_set
-from backend.services.photo_finish import clean_incidental_specks
+from backend.services.closeup_multi import build_auto_closeup_prompt, build_multi_closeup_prompt
+from backend.services.infographic_prompt import build_infographic_prompt
+from backend.services.lifestyle_scale import build_lifestyle_prompt, evaluate_result
+from backend.services.photo_finish import FINISHING, clean_incidental_specks
+from backend.services.white_views import build_white_prompt
 
 
 WHITE_PASS = {"identity": "pass", "distinct": "pass", "view": "pass", "finish": "pass"}
@@ -109,8 +113,8 @@ class CatalogQualityTests(unittest.TestCase):
 
     def test_multi_closeup_uses_group_crop_and_rejects_catalog_framing(self):
         self.replies = [
-            {"product_scope": "set", "visible_items": 2, "category": "generic", "image_index": 0,
-             "box_2d": [330, 240, 560, 925]},
+            {"product_scope": "set", "visible_items": 2, "image_index": 0,
+             "box_2d": [330, 240, 560, 925], "feature_description": "ribbed edges and brown glaze"},
             self.output,
             {**CLOSEUP_PASS, "framing": "fail"},
         ]
@@ -122,11 +126,12 @@ class CatalogQualityTests(unittest.TestCase):
         image_parts = self.model_calls[1]["contents"][0].parts
         self.assertEqual(len(image_parts), 2)
         self.assertIn("real tight crop", image_parts[-1].text)
+        self.assertIn("ribbed edges and brown glaze", image_parts[-1].text)
         self.assertIn("grouped close-up", self.model_calls[2]["contents"][0].parts[-1].text)
 
     def test_infographic_transcription_catches_typo_even_with_positive_flags(self):
         self.replies = [self.output, {
-            "identity": "pass", "spelling": "pass", "copy": "pass", "claims": "pass", "layout": "pass",
+            "identity": "pass", "spelling": "pass", "copy": "pass", "claims": "pass", "layout": "pass", "finish": "pass",
             "visible_text": "ONYX LAMP NATURAL FISFIURES",
         }]
 
@@ -257,6 +262,22 @@ class CatalogQualityTests(unittest.TestCase):
 
 
 class PhotoFinishingTests(unittest.TestCase):
+    def test_set_framing_uses_observed_features_for_different_materials(self):
+        for description in ("woven fibres and stitched rims", "bevelled glass and clear edges", "brushed metal joints"):
+            with self.subTest(description=description):
+                prompt = build_multi_closeup_prompt(feature_description=description, visible_items=3)
+                self.assertIn(description, prompt)
+                self.assertIn("all 3 real pieces", prompt)
+                self.assertNotIn("cutlery", prompt.lower())
+        self.assertNotIn("cutlery", build_auto_closeup_prompt().lower())
+
+    def test_shared_finishing_rules_cover_each_generated_category(self):
+        for prompt in (build_auto_closeup_prompt(), build_white_prompt(2), build_lifestyle_prompt(),
+                       build_infographic_prompt()):
+            self.assertIn(FINISHING, prompt)
+        verdict = evaluate_result({"surface_artifacts": True, "confidence": 0.9}, {})
+        self.assertIn("incidental marks and glare", verdict["correction"])
+
     def test_flat_speck_is_removed_and_real_surface_marks_remain(self):
         photo = Image.new("RGB", (384, 384), (160, 115, 90))
         draw = ImageDraw.Draw(photo)

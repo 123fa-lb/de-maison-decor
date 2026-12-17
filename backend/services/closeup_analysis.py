@@ -52,16 +52,14 @@ Reply with ONLY one JSON object, no markdown, in exactly this form:
 
 SET_CHECK_PROMPT = """The uploaded photographs show a single product or a set sold together. Multiple photos may show
 different views of the same items. First look for independent products visible together, including distinct items that
-are partly cropped by the frame. Ignore reflections, attached parts, packaging, and props. A cup and its lid are one
-product. Separate spoons, forks, ladles, bowls, or vases can form a set.
+are partly cropped by the frame. Ignore reflections, attached parts, packaging and demonstration props.
 
 If multiple distinct products are clearly visible as a set, reply with only a JSON object:
-{"product_scope":"set","visible_items":2,"category":"utensils","image_index":0,"box_2d":[0,0,0,0]}
-Use the number of independently identifiable items visible together, and select the category
-"utensils", "candle", "bowl", "vase", or "generic". Choose the clearest source image and a tight box around real
-details from several pieces together. Coordinates are [ymin,xmin,ymax,xmax], normalized to 0–1000. Crop long bodies
-and handles on purpose. For flatware, center the box on the bowls, tines, necks, and the beginning of the real handle
-textures, with recognizable detail on each piece. Never choose a box containing the full catalogue composition.
+{"product_scope":"set","visible_items":2,"feature_description":"visible details across the pieces","image_index":0,"box_2d":[0,0,0,0]}
+Use the number of independently identifiable items visible together. Describe real features across several pieces in
+30 words or fewer, then choose the clearest source image and a tight box showing those features. Base the choice on
+the product's actual proportions, material and construction. Coordinates are [ymin,xmin,ymax,xmax], normalized to
+0–1000. Crop long bodies on purpose. Never choose a box containing the full catalogue composition.
 If there is no useful group crop in the originals, omit box_2d. If the references clearly show one product, follow the feature
 instructions below and add "product_scope":"single" to the JSON. If the scope is unclear, return only
 {"product_scope":"uncertain"} without choosing a feature.
@@ -354,11 +352,9 @@ def analyze_feature(client, types, ref_parts, model, note="", *, detect_set=Fals
             if isinstance(scope, dict) and scope.get("product_scope") == "set":
                 count = scope.get("visible_items")
                 if isinstance(count, int) and count >= 2:
-                    category = scope.get("category")
-                    if category not in ("utensils", "candle", "bowl", "vase"):
-                        category = "generic"
                     crop = parse_analysis(json.dumps({**scope, "feature_name": "group detail"}), len(ref_parts))
-                    return {**(crop or {}), "product_scope": "set", "category": category, "visible_items": count}
+                    return {**(crop or {}), "product_scope": "set", "visible_items": count,
+                            "feature_description": _clean(scope.get("feature_description"), 300)}
             if known_set or not isinstance(scope, dict) or scope.get("product_scope") != "single":
                 return None
         usage = getattr(response, "usage_metadata", None)

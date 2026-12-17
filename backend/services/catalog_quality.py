@@ -53,6 +53,7 @@ _CHECKS = {
                   "wireless charging, exact materials, dimensions, or performance need explicit seller confirmation. "
                   "Reject a shape term or side count contradicted by the visible geometry of the original.",
         "layout": "Detail insets show real partial features only. There are no arrows, leader lines or connectors.",
+        "finish": _FINISH + " Apply this to the depicted product in both the hero and the detail insets.",
     },
 }
 

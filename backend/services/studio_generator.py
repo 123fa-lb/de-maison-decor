@@ -1856,8 +1856,9 @@ Generate ONE clean dimension image using Gemini.
                         parts[:] = [crop_part, parts[-1]]
                         closeup_mode = "multi-product+crop"
                     parts[-1] = types.Part.from_text(text=closeup_multi.build_multi_closeup_prompt(
-                        note, product_set, seller_names, 1 if crop_part is not None else len(files), category=analysis["category"],
+                        note, product_set, seller_names, 1 if crop_part is not None else len(files),
                         has_crop=crop_part is not None, visible_items=analysis["visible_items"],
+                        feature_description=analysis.get("feature_description", ""),
                     ))
                 elif analysis:
                     closeup_feature = analysis["feature_name"]

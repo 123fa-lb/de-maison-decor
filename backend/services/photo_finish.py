@@ -1,4 +1,4 @@
-"""Conservative photographic cleanup for White Background and Close-up images."""
+"""Shared photographic finishing guidance and conservative pixel cleanup."""
 
 from io import BytesIO
 
@@ -9,10 +9,13 @@ from backend.services import memory_guard
 
 
 FINISHING = (
-    "Clean incidental dust, lint, fingerprints, smudges and isolated photographic specks on the product and backdrop. "
-    "Use even studio lighting and control glare while keeping real highlights and shadow detail. Preserve actual "
-    "grain, patina, glaze, stitching, engravings, markings, colour and manufacturing details. Keep visible damage "
-    "and intentional marks. Never blur, polish away texture, repaint, or change the material."
+    "Re-light the real product as a professional photograph. Correct uneven exposure, lighting colour casts, "
+    "harsh glare and background spill from the reference, while preserving the product's real colour and normal "
+    "highlights and shadows. Remove temporary dust, lint, fingerprints, smudges and isolated camera artifacts. "
+    "Match the surface to what is visible in the references, including grain, weave, glaze, patina, stitchwork "
+    "and markings. Use light and contrast appropriate to its sheen and transparency. Preserve structural wear "
+    "and marks that may be part of the material. Never blur away texture, repaint, invent missing detail, or "
+    "make one finish resemble a different material."
 )
 
 STUDIO_BACKDROP = (
