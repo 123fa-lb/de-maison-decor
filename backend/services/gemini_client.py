@@ -60,7 +60,7 @@ def _retry_delay(exc):
     return 2 if exc.code == 503 else None
 
 
-def generate_image(models, *, model, contents, config):
+def generate_content(models, *, model, contents, config):
     """Retry an explicit, temporary provider rejection once, with both attempts visible to the caller."""
     from google.genai.errors import APIError
 
@@ -71,9 +71,12 @@ def generate_image(models, *, model, contents, config):
         delay = _retry_delay(exc)
         if delay is None or not 0 <= delay <= MAX_RETRY_DELAY:
             raise
-        log.info("Retrying Gemini image request once after HTTP %s", exc.code)
+        log.info("Retrying Gemini request once after HTTP %s", exc.code)
         sleep(delay)
         return models.generate_content(**request)
+
+
+generate_image = generate_content
 
 
 def first_image_bytes(response):

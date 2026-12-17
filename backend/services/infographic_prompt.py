@@ -225,12 +225,12 @@ _NO_ARROWS = """NO ARROWS OR CONNECTORS (strict)
 - Do NOT draw any connector lines, leader lines, pointer lines, arrows, dots or endpoints anywhere - also no arrowheads, callout lines or dot-and-line marks running from a close-up or text to the product (the thin white lines from circles to the product in the benchmark reference are NOT allowed). Close-ups and text relate to the product only by position, grouping and headings. Hairline rules that separate text blocks are allowed; nothing may point at the product."""
 
 _TYPOGRAPHY = """TYPOGRAPHY AND TEXT
-- Headline 2-5 words, subtitle 3-7 words, each feature: heading 1-3 words + ONE description line of 3-7 words. At most three features. Around 35 visible words in total.
-- Sizes for phone screens: headline letters at least 6% of the canvas height, feature headings at least 3.2%, descriptions at least 2.3% - never small print.
-- Every word spelled correctly, letter by letter (check long words twice); no repeated words (never "BLACK BLACK"), no garbled, cropped or overlapping text; all text inside safe margins; one consistent premium type system (an elegant serif for the headline, a clean sans-serif for headings and descriptions)."""
+- By default, use a short product title and at most three short feature labels, typically 1-3 words each. Skip marketing subtitles and extra descriptions. This rule overrides any blueprint suggestion to add copy; seller-supplied wording still takes priority.
+- Set text large enough to read on a phone. Use a clean, clearly spaced typeface and safe margins.
+- Decide the wording before rendering. Proofread every visible letter, including brand names, plural endings and compound words. Never abbreviate or partially spell words to squeeze text into a space. Use fewer words when space is tight."""
 
 _TRUTH = """TRUTHFULNESS
-- Use the seller's product name and feature wording below when given, exactly as written (corrected only for obvious spelling). Otherwise write a short truthful title for the product type and describe only clearly visible characteristics (shape, colour, finish, pattern, number of pieces).
+- Use the seller's product name and feature wording below when given, character for character, without spelling changes or paraphrasing. Otherwise write a short truthful title for the product type and describe only clearly visible characteristics (shape, colour, finish, pattern, number of pieces).
 - Never invent materials, certifications, specifications, durability, safety, food-safety, manufacturing or performance claims.
 - Never print dimensions, sizes, weights, capacities, prices or any other numbers unless they appear in the seller's wording, and then copy them exactly.
 - No star ratings, reviews, testimonials, seals, "best seller" or other badges, no promotional stickers and no icon rows.
@@ -267,9 +267,9 @@ def build_infographic_prompt(note="", theme=None, count_result=None, design_inde
                 _arrangement_block(recipe),
                 identity_block(count_result, item_names, n_refs, purpose="hero photograph"),
                 _DETAILS, _NO_ARROWS, _QUALITY, _TYPOGRAPHY, _TRUTH]
-    words = " ".join(str(wording or "").split())[:600]
+    words = str(wording or "").strip()[:600]
     if words:
-        sections.append("SELLER'S INFOGRAPHIC WORDING (use for the visible text; do not add other claims): " + words)
+        sections.append("SELLER'S INFOGRAPHIC WORDING (copy verbatim; this is all the editorial text):\n" + words)
     cleaned = " ".join(str(note or "").split())[:600]
     if cleaned:
         sections.append("SELLER NOTES (verified facts; may be used for the title and features, add nothing beyond "

@@ -305,6 +305,9 @@ async def maison_generate(
 
 def _legacy_gemini_generate(file, category, sku, note, width, height, depth, unit, variation):
     from google.genai import types
+    from backend.services import catalog_quality
+    from backend.services.infographic_prompt import build_infographic_prompt
+    from backend.services.studio_generator import _UsageMeter, _meter_tokens
 
     key = gemini_client.configured_key()
     model = gemini_client.image_model()
@@ -317,6 +320,7 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
     if not data or len(data) > 20 * 1024 * 1024:
         raise HTTPException(413, "Image missing or exceeds 20 MB")
 
+    meter = None
     try:
         with Image.open(BytesIO(data)) as source:
             if source.width * source.height > 50_000_000:
@@ -332,20 +336,34 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
         elif category == "closeup":
             from backend.services.closeup_multi import build_auto_closeup_prompt
             prompt = build_auto_closeup_prompt(note)
+        elif category == "infographic":
+            prompt = build_infographic_prompt(note)
         else:
             prompt = maison_prompt(category, sku, note, width, height, depth, unit, variation)
 
-        with closing(gemini_client.connect(key)) as client:
+        original = types.Part.from_bytes(data=source_buffer.getvalue(), mime_type="image/jpeg")
+        parts = [original, types.Part.from_text(text=prompt)]
+        config = types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"],
+                                             image_config=types.ImageConfig(aspect_ratio="1:1"))
+        meter = _UsageMeter(gemini_client.connect(key))
+        with closing(meter) as client:
             response = gemini_client.generate_image(
                 client.models,
                 model=model,
-                contents=[types.Part.from_bytes(data=source_buffer.getvalue(), mime_type="image/jpeg"), prompt],
-                config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]),
+                contents=[types.Content(role="user", parts=parts)],
+                config=config,
             )
 
-        image_bytes = gemini_client.first_image_bytes(response)
-        if not image_bytes:
-            raise gemini_client.NoImageError("Gemini returned no final image")
+            image_bytes = gemini_client.first_image_bytes(response)
+            if not image_bytes:
+                raise gemini_client.NoImageError("Gemini returned no final image")
+            if category in ("white", "closeup", "infographic"):
+                image_bytes = catalog_quality.check_generated(
+                    f"{sku}/{category} #{variation}", client, types, model, config, parts, image_bytes, response,
+                    category=category, originals=[original], variation=variation, note=note,
+                )
+                if image_bytes is None:
+                    raise HTTPException(422, cm.GENERATION_FAILED)
 
         with Image.open(BytesIO(image_bytes)) as generated:
             generated = ImageOps.exif_transpose(generated).convert("RGB")
@@ -374,15 +392,9 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
                 subsampling=0
             )
 
-        usage = getattr(response, "usage_metadata", None)
-        input_tokens = int(
-            getattr(usage, "prompt_token_count", 0) or 0
-        )
-        output_tokens = int(gemini_client.output_token_count(usage) or 0)
-
         maison_record(
             sku, category, model, True,
-            input_tokens, output_tokens, variation=variation
+            *_meter_tokens(meter), variation=variation, provider_calls=meter.calls,
         )
 
         headers = {
@@ -392,13 +404,17 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
         }
         if category == "white":
             headers["X-DeMaison-White-Mode"] = "generated-view"
-            headers.update(cm.headers(*cm.status("review")))
+            headers.update(cm.headers(*cm.status("ready")))
         return Response(content=output.getvalue(), media_type="image/jpeg", headers=headers)
 
     except HTTPException:
+        if meter is not None:
+            maison_record(sku, category, model, False, *_meter_tokens(meter),
+                          variation=variation, provider_calls=meter.calls)
         raise
     except Exception as exc:
-        maison_record(sku, category, model, False, variation=variation)
+        maison_record(sku, category, model, False, *_meter_tokens(meter), variation=variation,
+                      provider_calls=meter.calls if meter else None)
         print(f"[MAISON GEMINI] {category}: {gemini_client.error_summary(exc)}", flush=True)
         raise HTTPException(502, cm.GENERATION_FAILED) from None
 
