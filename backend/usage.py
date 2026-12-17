@@ -101,7 +101,7 @@ def estimate_usd(row):
             if call["text_output_tokens"] is None:
                 return None
             total += input_cost + call["text_output_tokens"] * 2.50 / 1_000_000 + call["images"] * 0.039
-        elif call["model"] == "gemini-2.5-flash":
+        elif call["model"] in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
             total += input_cost + (call["output_tokens"] + call["thinking_tokens"]) * 2.50 / 1_000_000
         else:
             return None

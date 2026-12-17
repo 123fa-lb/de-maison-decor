@@ -357,8 +357,9 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
             image_bytes = gemini_client.first_image_bytes(response)
             if not image_bytes:
                 raise gemini_client.NoImageError("Gemini returned no final image")
+            catalog_status = None
             if category in ("white", "closeup", "infographic"):
-                image_bytes = catalog_quality.check_generated(
+                image_bytes, catalog_status = catalog_quality.check_generated(
                     f"{sku}/{category} #{variation}", client, types, model, config, parts, image_bytes, response,
                     category=category, originals=[original], variation=variation, note=note,
                 )
@@ -404,7 +405,8 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
         }
         if category == "white":
             headers["X-DeMaison-White-Mode"] = "generated-view"
-            headers.update(cm.headers(*cm.status("ready")))
+        if catalog_status:
+            headers.update(cm.headers(*cm.status("ready" if catalog_status == "passed" else "review")))
         return Response(content=output.getvalue(), media_type="image/jpeg", headers=headers)
 
     except HTTPException:

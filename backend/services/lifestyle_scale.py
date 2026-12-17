@@ -520,7 +520,7 @@ def plan_lifestyle_scale(client, types, ref_parts, model, width="", height="", d
             model=model,
             contents=[types.Content(role="user",
                                     parts=list(ref_parts) + [types.Part.from_text(text=prompt)])],
-            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
         )
         plan = parse_plan(getattr(response, "text", None))
     except Exception as exc:
@@ -652,7 +652,7 @@ def verify_lifestyle_result(client, types, model, ref_parts, generated_image, si
                                            n=len(list(ref_parts)[:3]), expected=expected))]
         response = client.models.generate_content(
             model=model, contents=[types.Content(role="user", parts=parts)],
-            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0),
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
         )
         m = re.search(r"\{.*\}", str(getattr(response, "text", "") or ""), re.S)
         data = json.loads(m.group(0)) if m else None

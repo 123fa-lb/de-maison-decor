@@ -5,6 +5,7 @@ from email.utils import parsedate_to_datetime
 from time import sleep, time
 
 DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image"
+DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite"
 MAX_RETRY_DELAY = 15
 log = logging.getLogger(__name__)
 
@@ -19,6 +20,14 @@ def configured_key():
 
 def image_model():
     return os.getenv("GEMINI_IMAGE_MODEL", "").strip() or DEFAULT_IMAGE_MODEL
+
+
+def analysis_model():
+    configured = os.getenv("GEMINI_ANALYSIS_MODEL", "").strip()
+    # Google routes this retired alias to Flash-Lite. Name the billed model directly.
+    if not configured or configured.removeprefix("models/") == "gemini-2.5-flash":
+        return DEFAULT_ANALYSIS_MODEL
+    return configured
 
 
 def connect(key):

@@ -1,7 +1,6 @@
 """Check generated catalog images against the seller's actual references before delivery."""
 
 import json
-import os
 import unicodedata
 from io import BytesIO
 
@@ -20,7 +19,8 @@ _IDENTITY = (
 _CHECKS = {
     "white": {
         "identity": _IDENTITY + " Show the complete product or set once, with no added or missing pieces.",
-        "view": "The camera really shows the requested perspective, with a clean white backdrop.",
+        "view": "The camera shows the requested perspective or a visibly different nearby camera position "
+                "appropriate for this product, with a clean white backdrop. Do not require exact degrees.",
         "distinct": "Compared with original 1 and every earlier White output, visible surface, foreshortening, "
                     "depth or elevation proves a different camera view. Repositioning, rotation in the image plane, "
                     "mirroring, and lighting changes alone do not count. For angle 1 compare prior outputs only.",
@@ -105,49 +105,54 @@ def _review(client, types, category, originals, candidate, comparisons, context,
     sections.extend(f"{key}: {criterion}" for key, criterion in checks.items())
     if context:
         sections.append(context)
-    sections.append("Return true for each check only if the candidate satisfies it. Set certain=false if the photos "
-                    "or lettering are too unclear to make a reliable decision. Return JSON only.")
+    sections.append("For each check separately, return pass if it satisfies the rule, fail only for a convincing "
+                    "visible defect, or uncertain if it is ambiguous or the photographs cannot establish it. "
+                    "Uncertain checks must not hide a separate confirmed defect. Return JSON only.")
     buf = BytesIO()
     candidate.thumbnail((1600, 1600))
     candidate.save(buf, "JPEG", quality=94)
-    fields = [*checks, "certain"]
-    properties = {field: types.Schema(type="BOOLEAN") for field in fields}
+    dispositions = ("pass", "fail", "uncertain")
+    properties = {field: {"type": "string", "enum": list(dispositions)} for field in checks}
     if category == "infographic":
         sections.append("Also return visible_text: a verbatim transcription of all editorial text in reading order, "
                         "including mistakes. Exclude index numbers used as layout markers and lettering physically "
                         "on the product. Do not silently restore letters or copy them from the seller wording.")
-        properties["visible_text"] = types.Schema(type="STRING")
+        properties["visible_text"] = {"type": "string"}
     response = gemini_client.generate_content(
         client.models,
-        model=os.getenv("GEMINI_ANALYSIS_MODEL", "").strip() or "gemini-2.5-flash",
+        model=gemini_client.analysis_model(),
         contents=[types.Content(role="user", parts=[
             *originals, *comparisons, types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
             types.Part.from_text(text="\n".join(sections)),
         ])],
         config=types.GenerateContentConfig(
-            response_mime_type="application/json", temperature=0,
-            response_schema=types.Schema(type="OBJECT", required=list(properties), properties=properties),
+            response_mime_type="application/json",
+            response_json_schema={"type": "object", "required": list(properties), "properties": properties},
         ),
     )
     verdict = json.loads(response.text or "null")
-    if not isinstance(verdict, dict) or any(type(verdict.get(field)) is not bool for field in fields):
+    if not isinstance(verdict, dict) or any(verdict.get(field) not in dispositions for field in checks):
         return {"checked": False, "passed": False, "issues": ["invalid_review"]}
-    if not verdict["certain"]:
-        return {"checked": False, "passed": False, "issues": ["uncertain_review"]}
     if category == "infographic":
         visible_text = verdict.get("visible_text")
-        if not isinstance(visible_text, str):
-            return {"checked": False, "passed": False, "issues": ["invalid_transcription"]}
-        verdict["spelling"] = verdict["spelling"] and bool(visible_text.strip())
-        if wording:
-            verdict["copy"] = verdict["copy"] and _normalized_copy(visible_text) == _normalized_copy(wording)
-    issues = [key for key in checks if not verdict[key]]
+        if verdict["spelling"] == "pass" and (not isinstance(visible_text, str) or not visible_text.strip()):
+            verdict["spelling"] = "uncertain"
+        if wording and verdict["copy"] == "pass":
+            if verdict["spelling"] == "uncertain" or not isinstance(visible_text, str):
+                verdict["copy"] = "uncertain"
+            elif _normalized_copy(visible_text) != _normalized_copy(wording):
+                verdict["copy"] = "fail"
+    issues = [key for key in checks if verdict[key] == "fail"]
+    uncertain = [key for key in checks if verdict[key] == "uncertain"]
+    if not issues and uncertain:
+        return {"checked": False, "passed": False, "issues": ["uncertain_review"], "advisory": uncertain}
     return {"checked": True, "passed": not issues, "issues": issues,
             "correction": " ".join(_CORRECTIONS[key] for key in issues)}
 
 
 def check_generated(label, client, types, model, config, parts, result_bytes, response, *, category,
                     originals, comparisons=(), variation=1, set_expected=False, feature="", wording="", note=""):
+    """Return the image and review status. Withhold a candidate only for a confirmed defect."""
     context = ""
     wording = wording.strip()[:600]
     if category == "white":
@@ -166,4 +171,9 @@ def check_generated(label, client, types, model, config, parts, result_bytes, re
         lambda candidate: _review(client, types, category, originals, candidate, comparisons, context, wording),
         require_pass=True,
     )
-    return result if report["final"] in ("accepted", "retry_used") else None
+    if report["final"] in ("accepted", "retry_used"):
+        return result, "passed"
+    first_review = report["first"] or {}
+    if first_review.get("checked") and not first_review.get("passed"):
+        return None, "rejected"
+    return result, "unavailable"

@@ -1144,7 +1144,7 @@ def _review_state(category, multi_verdict, single_dim_status, infographic_check,
             return cm.status("ready")
         return cm.status("review")
     if category == "closeup":
-        if closeup_qa_header and closeup_qa_header not in ("ok",):
+        if qa_header == "review_unavailable" or (closeup_qa_header and closeup_qa_header != "ok"):
             return cm.status("review")
         return cm.status("ready")
     return cm.status("ready")
@@ -1815,7 +1815,7 @@ Generate ONE clean dimension image using Gemini.
             try:
                 analysis = await asyncio.to_thread(analyze_feature,
                     client, types, original_parts,
-                    os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(), note,
+                    gemini_client.analysis_model(), note,
                     detect_set=closeup_scope_unknown, known_set=closeup_is_multi,
                 )
                 group = bool(analysis and analysis.get("product_scope") == "set")
@@ -1878,7 +1878,7 @@ Generate ONE clean dimension image using Gemini.
             try:
                 lifestyle_ctx = await asyncio.to_thread(plan_lifestyle_scale,
                     client, types, lifestyle_ref_parts,
-                    os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip(),
+                    gemini_client.analysis_model(),
                     width, height, depth, unit, note,
                 )
                 prompt = build_lifestyle_prompt(note, lifestyle_ctx["plan"], lifestyle_ctx["dims"],
@@ -1971,12 +1971,12 @@ Generate ONE clean dimension image using Gemini.
         result_bytes = gemini_client.first_image_bytes(response)
         if not result_bytes:
             raise gemini_client.NoImageError("Gemini returned no final image")
-        # Catalogue outputs must pass review before returning a JPEG that history can save.
+        # Block confirmed defects while allowing valid image bytes through if review is unavailable.
         qa_header = None
         qa_warnings = None
         qa_extra_usage = (0, 0)
         if category in ("white", "closeup", "infographic"):
-            result_bytes = await asyncio.to_thread(
+            result_bytes, catalog_status = await asyncio.to_thread(
                 catalog_quality.check_generated, f"{sku}/{category} #{variation}", client, types, model,
                 config, parts, result_bytes, response, category=category, originals=original_parts,
                 comparisons=comparison_parts, variation=variation, set_expected=closeup_is_multi,
@@ -1984,9 +1984,9 @@ Generate ONE clean dimension image using Gemini.
             )
             if result_bytes is None:
                 raise HTTPException(422, cm.GENERATION_FAILED)
-            qa_header = "accepted"
+            qa_header = "accepted" if catalog_status == "passed" else "review_unavailable"
             if category == "infographic":
-                infographic_check = "passed"
+                infographic_check = catalog_status
         if multi_items is not None:
             # DEMAISON_MULTI_DIM_CANVAS_V1: FREE deterministic checks of the result against the prepared canvas
             # (count, shapes, every length line's coverage, labels), then the ORIGINAL product pixels are
@@ -2031,7 +2031,7 @@ Generate ONE clean dimension image using Gemini.
             if _sd_issues:
                 qa_warnings = re.sub(r"[^\x20-\x7e]", "?", "Dimension review: " + "; ".join(_sd_issues[:5]))[:240]
         if category == "lifestyle" and lifestyle_ctx and gate_enabled():
-            _qa_model = os.getenv("GEMINI_ANALYSIS_MODEL", "gemini-2.5-flash").strip()
+            _qa_model = gemini_client.analysis_model()
             result_bytes, response, _qa_report, qa_extra_usage = await asyncio.to_thread(
                 run_quality_gate, f"{sku}/{category}", client, types, model, config, parts, result_bytes, response,
                 lambda im: verify_lifestyle_result(client, types, _qa_model, lifestyle_ref_parts, im, lifestyle_ctx["size"]),
