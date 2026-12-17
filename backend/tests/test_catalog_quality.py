@@ -22,10 +22,8 @@ from backend.services.closeup_multi import build_auto_closeup_prompt, build_mult
 from backend.services.infographic_prompt import build_infographic_prompt
 from backend.services.lifestyle_scale import build_lifestyle_prompt, evaluate_result
 from backend.services.photo_finish import FINISHING, clean_incidental_specks
-from backend.services.white_views import build_white_prompt
 
 
-WHITE_PASS = {"identity": "pass", "distinct": "pass", "view": "pass", "finish": "pass"}
 CLOSEUP_PASS = {"identity": "pass", "framing": "pass", "group": "pass", "background": "pass", "finish": "pass"}
 
 
@@ -74,10 +72,8 @@ class CatalogQualityTests(unittest.TestCase):
             return response_for(types.Part.from_bytes(data=value, mime_type="image/jpeg"))
         return response_for(types.Part.from_text(text=json.dumps(value)))
 
-    def submit(self, category, comparisons=(), source=None, **options):
+    def submit(self, category, source=None, **options):
         files = [("files", ("product.jpg", source or self.photo, "image/jpeg"))]
-        files += [("white_comparisons", (f"white-{i}.jpg", photo, "image/jpeg"))
-                  for i, photo in enumerate(comparisons)]
         return self.client.post("/api/studio/generate", data={"category": category, **options}, files=files)
 
     def assert_rejected(self, response):
@@ -86,30 +82,42 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertFalse(self.record.call_args.args[3])
         self.store.assert_not_called()
 
-    def test_white_rejects_changed_parts_with_usage_record(self):
-        self.replies = [self.output, {**WHITE_PASS, "identity": "fail"}]
+    def test_white_produces_four_labelled_images_without_provider(self):
+        files = [("files", ("product.jpg", self.photo, "image/jpeg"))]
+        images = []
+        modes = ["local-original", "local-tight", "local-detail-a", "local-detail-b"]
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
+            for variation, mode in enumerate(modes, 1):
+                with self.subTest(mode=mode):
+                    result = self.client.post("/api/studio/white", data={"variation": variation}, files=files)
+                    self.assertEqual(result.status_code, 200)
+                    self.assertEqual(result.headers["X-DeMaison-White-Mode"], mode)
+                    self.assertEqual(result.headers["X-DeMaison-History"], "saved")
+                    self.assertEqual(self.record.call_args.kwargs["provider_calls"], [])
+                    images.append(result.content)
+        self.assertEqual(len(set(images)), 4)
+        self.assertEqual(self.store.call_count, 4)
+        self.connect.assert_not_called()
 
-        self.assert_rejected(self.submit("white", variation=2))
-        self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 2)
+    def test_second_uploaded_photo_keeps_its_actual_view(self):
+        files = [("files", ("primary.jpg", self.photo, "image/jpeg")),
+                 ("files", ("alternate.jpg", self.output, "image/jpeg"))]
+        second = self.client.post("/api/studio/white", data={"variation": 2}, files=files)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.headers["X-DeMaison-White-Mode"], "local-alternate")
+        with Image.open(BytesIO(second.content)) as im:
+            r, g, b = im.getpixel((im.width // 2, im.height // 2))
+        self.assertGreater(r, g)
+        self.assertGreater(g, b)
+        self.connect.assert_not_called()
 
-    def test_white_rejects_duplicate_of_earlier_view_without_another_call(self):
-        self.replies = [self.output]
-
-        self.assert_rejected(self.submit("white", comparisons=[self.output], variation=3))
-        self.assertEqual(len(self.model_calls), 1)
-
-    def test_white_checks_other_views_separately_from_originals(self):
-        self.replies = [self.output, WHITE_PASS]
-
-        response = self.submit("white", comparisons=[self.photo], variation=2)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["X-DeMaison-History"], "saved")
-        generated, reviewed = self.model_calls
-        self.assertIn("angles to avoid repeating", generated["contents"][0].parts[2].text)
-        self.assertEqual(len(generated["contents"][0].parts), 5)
-        review_parts = reviewed["contents"][0].parts
-        self.assertEqual(len(review_parts), 4)
-        self.assertIn("prior White outputs", review_parts[-1].text)
+    def test_legacy_white_routes_never_call_the_provider(self):
+        studio = self.submit("white", variation=3, angle_source="generated")
+        legacy = self.client.post("/api/maison/generate", data={"category": "white", "variation": 4},
+                                  files={"file": ("product.jpg", self.photo, "image/jpeg")})
+        self.assertEqual(studio.headers["X-DeMaison-White-Mode"], "local-detail-a")
+        self.assertEqual(legacy.headers["X-DeMaison-White-Mode"], "local-detail-b")
+        self.connect.assert_not_called()
 
     def test_multi_closeup_uses_group_crop_and_rejects_catalog_framing(self):
         self.replies = [
@@ -170,7 +178,7 @@ class CatalogQualityTests(unittest.TestCase):
         ))
         self.connect.return_value = client
         with patch.dict(os.environ, {"GEMINI_ANALYSIS_MODEL": "models/gemini-2.5-flash"}):
-            response = self.submit("white", variation=2)
+            response = self.submit("closeup")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["X-DeMaison-Review"], "review")
@@ -178,7 +186,7 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertEqual([model for model, _ in requests], ["gemini-2.5-flash-image", "gemini-3.5-flash-lite"])
         review_config = requests[1][1]
         self.assertNotIn("temperature", review_config)
-        self.assertEqual(review_config["responseJsonSchema"]["properties"]["view"]["enum"],
+        self.assertEqual(review_config["responseJsonSchema"]["properties"]["framing"]["enum"],
                          ["pass", "fail", "uncertain"])
 
     def test_corrective_retry_requires_a_pass_and_counts_all_four_calls(self):
@@ -295,8 +303,7 @@ class PhotoFinishingTests(unittest.TestCase):
         self.assertNotIn("cutlery", build_auto_closeup_prompt().lower())
 
     def test_shared_finishing_rules_cover_each_generated_category(self):
-        for prompt in (build_auto_closeup_prompt(), build_white_prompt(2), build_lifestyle_prompt(),
-                       build_infographic_prompt()):
+        for prompt in (build_auto_closeup_prompt(), build_lifestyle_prompt(), build_infographic_prompt()):
             self.assertIn(FINISHING, prompt)
         verdict = evaluate_result({"surface_artifacts": True, "confidence": 0.9}, {})
         self.assertIn("incidental marks and glare", verdict["correction"])
@@ -314,7 +321,27 @@ class PhotoFinishingTests(unittest.TestCase):
         self.assertEqual(finished.getpixel((161, 120)), photo.getpixel((161, 120)))
         self.assertEqual(finished.getpixel((285, 302)), photo.getpixel((285, 302)))
 
+    def test_shallow_scratch_removal_preserves_real_lines(self):
+        photo = Image.new("RGB", (384, 384), (160, 115, 90))
+        draw = ImageDraw.Draw(photo)
+        draw.line((80, 80, 91, 80), fill=(208, 172, 150))
+        draw.line((140, 100, 152, 100), fill=(86, 71, 65))
+        draw.line((181, 81, 246, 81), fill=(208, 172, 150))
+
+        finished, count = clean_incidental_specks(photo, minor_scratches=True)
+        self.assertEqual(count, 1)
+        self.assertEqual(finished.getpixel((85, 80)), (160, 115, 90))
+        self.assertEqual(finished.getpixel((145, 100)), photo.getpixel((145, 100)))
+        self.assertEqual(finished.getpixel((201, 81)), photo.getpixel((201, 81)))
+
     def test_edge_cropped_set_can_pass_local_framing_check(self):
         with Image.open(BytesIO(product_photo("dimgray", (0, 94, 290, 300), set_photo=True))) as photo:
             self.assertFalse(is_uncropped_white_set(photo))
             self.assertIsNone(reframe_white_set(photo))
+
+    def test_history_keeps_white_variant_and_expires_after_thirty_days(self):
+        with patch.object(image_history, "database"), patch.object(image_history, "GridFSBucket") as gridfs:
+            image_history._store(b"image", "sku", "white", "local-detail-a")
+        metadata = gridfs.return_value.upload_from_stream.call_args.kwargs["metadata"]
+        self.assertEqual(metadata["white_mode"], "local-detail-a")
+        self.assertEqual((metadata["expires_at"] - metadata["created_at"]).total_seconds(), 30 * 24 * 60 * 60)

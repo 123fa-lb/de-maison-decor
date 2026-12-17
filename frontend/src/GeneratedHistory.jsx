@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { WHITE_LABELS } from './whiteLabels';
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 const panel = {background:'#191c22',border:'1px solid #30343d',borderRadius:14,padding:18};
 const fmt = s => new Date(s).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'});
@@ -30,7 +31,6 @@ export default function GeneratedHistory(){
         <div><h2 style={{margin:0}}>Generated Images</h2><p style={{color:'#aeb5c2',margin:'8px 0 0'}}>Every generated image is saved automatically for 30 days, even if you never download it.</p></div>
         <button onClick={load} style={{background:'#24221e',color:'#e9c78d',border:'1px solid #4c4534',padding:'10px 16px',borderRadius:9,cursor:'pointer'}}>Refresh</button>
       </div>
-      <p style={{color:'#aeb5c2',fontSize:12,marginTop:12}}>Images are removed automatically after 30 days. History starts with images generated after this update.</p>
       {loading&&<p>Loading history...</p>}
       {error&&<p style={{color:'#ef9a9a'}}>History error: {error}</p>}
       {!loading&&!error&&images.length===0&&<p style={{color:'#aeb5c2'}}>No saved images yet. Generate a new image to see it here.</p>}
@@ -41,6 +41,7 @@ export default function GeneratedHistory(){
         {items.map(im=><div key={im.id} style={{...panel,padding:10,minWidth:0}}>
           <img src={`${API}/api/history/images/${im.id}`} alt={`${im.category} ${im.sku}`} loading="lazy" style={{width:'100%',aspectRatio:'1/1',objectFit:'contain',background:'#0d0f12',borderRadius:9}}/>
           <div style={{padding:'10px 3px 3px'}}><strong style={{display:'block',overflowWrap:'anywhere',fontSize:13}}>{im.sku}</strong><div style={{color:'#aeb5c2',fontSize:12,textTransform:'capitalize',marginTop:5}}>{im.category} · {fmt(im.created_at)}</div>
+            {WHITE_LABELS[im.white_mode] && <p>{WHITE_LABELS[im.white_mode]}</p>}
             <a href={`${API}/api/history/images/${im.id}`} download={`${im.sku}_${im.category}.jpg`} style={{display:'inline-block',marginTop:11,color:'#e9c78d',fontSize:13}}>View / Download ↗</a>
           </div>
         </div>)}
