@@ -18,17 +18,7 @@ from io import BytesIO
 
 from PIL import Image, ImageOps
 
-
-def _extract_bytes(response):
-    for candidate in getattr(response, "candidates", None) or []:
-        content = getattr(candidate, "content", None)
-        if not content:
-            continue
-        for part in content.parts or []:
-            inline = getattr(part, "inline_data", None)
-            if inline and getattr(inline, "data", None):
-                return inline.data
-    return None
+from backend.services.gemini_client import first_image_bytes
 
 
 def _to_image(data):
@@ -71,7 +61,7 @@ def run_quality_gate(label, client, types, model, config, parts, result_bytes, r
         retry_response = client.models.generate_content(
             model=model, contents=[types.Content(role="user", parts=retry_parts)], config=config)
         extra = _usage(retry_response)
-        retry_bytes = _extract_bytes(retry_response)
+        retry_bytes = first_image_bytes(retry_response)
         if not retry_bytes:
             report["final"] = "retry_returned_no_image"
             return result_bytes, response, report, extra

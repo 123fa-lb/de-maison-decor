@@ -1,3 +1,4 @@
+from contextlib import closing
 from io import BytesIO
 from urllib.parse import quote
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -325,8 +326,6 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
         source_buffer = BytesIO()
         reference.save(source_buffer, "JPEG", quality=94)
 
-        client = gemini_client.connect(key)
-
         if category == "white":
             from backend.services.white_views import build_white_prompt
             prompt = build_white_prompt(variation, note=note)
@@ -336,34 +335,17 @@ def _legacy_gemini_generate(file, category, sku, note, width, height, depth, uni
         else:
             prompt = maison_prompt(category, sku, note, width, height, depth, unit, variation)
 
-        response = client.models.generate_content(
-            model=model,
-            contents=[
-                types.Part.from_bytes(
-                    data=source_buffer.getvalue(),
-                    mime_type="image/jpeg"
-                ),
-                prompt
-            ],
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE", "TEXT"]
+        with closing(gemini_client.connect(key)) as client:
+            response = gemini_client.generate_image(
+                client.models,
+                model=model,
+                contents=[types.Part.from_bytes(data=source_buffer.getvalue(), mime_type="image/jpeg"), prompt],
+                config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]),
             )
-        )
 
-        image_bytes = None
-
-        for candidate in response.candidates or []:
-            for part in candidate.content.parts or []:
-                if getattr(part, "inline_data", None):
-                    image_bytes = part.inline_data.data
-                    break
-            if image_bytes:
-                break
-
+        image_bytes = gemini_client.first_image_bytes(response)
         if not image_bytes:
-            raise ValueError(
-                "Gemini returned no image. Check model access, safety response and billing."
-            )
+            raise gemini_client.NoImageError("Gemini returned no final image")
 
         with Image.open(BytesIO(image_bytes)) as generated:
             generated = ImageOps.exif_transpose(generated).convert("RGB")

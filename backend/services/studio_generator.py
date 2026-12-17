@@ -1910,11 +1910,10 @@ Generate ONE clean dimension image using Gemini.
             try:
                 image_config_cls = getattr(types, "ImageConfig", None)
                 if image_config_cls is not None:
-                    # Optional higher resolution (e.g. "2K"). OFF unless the env var is set,
-                    # because not every image model accepts it.
+                    # Flash 2.5 supports aspect ratio but uses a fixed output resolution.
                     size_opt = os.getenv("DEMAISON_CLOSEUP_IMAGE_SIZE", "").strip()
                     img_kwargs = {"aspect_ratio": "1:1"}
-                    if size_opt:
+                    if size_opt and model.removeprefix("models/") != "gemini-2.5-flash-image":
                         img_kwargs["image_size"] = size_opt
                     config = types.GenerateContentConfig(
                         response_modalities=["IMAGE", "TEXT"],
@@ -1971,49 +1970,16 @@ Generate ONE clean dimension image using Gemini.
             ]
             parts.append(types.Part.from_text(text=prompt))
 
-        response = await asyncio.to_thread(client.models.generate_content,
-
+        response = await asyncio.to_thread(
+            gemini_client.generate_image, client.models,
             model=model,
-
-            contents=[
-
-                types.Content(
-
-                    role="user",
-
-                    parts=parts,
-
-                )
-
-            ],
-
+            contents=[types.Content(role="user", parts=parts)],
             config=config,
-
         )
 
-        result_bytes = None
-
-        for candidate in response.candidates or []:
-
-            if not candidate.content:
-
-                continue
-
-            for part in candidate.content.parts or []:
-
-                inline = getattr(part, "inline_data", None)
-
-                if inline and inline.data:
-
-                    result_bytes = inline.data
-                    break
-
-            if result_bytes:
-
-                break
-
+        result_bytes = gemini_client.first_image_bytes(response)
         if not result_bytes:
-            raise ValueError("Gemini returned no image")
+            raise gemini_client.NoImageError("Gemini returned no final image")
         # DEMAISON_QA_GATE_V1_START (Lifestyle + Close-up only; infographic connectors are handled below)
         qa_header = None
         qa_warnings = None
