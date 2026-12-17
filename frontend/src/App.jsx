@@ -14,6 +14,7 @@ import './index.css';
 
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 const LOCAL_PREVIEW = import.meta.env.VITE_LOCAL_PREVIEW === '1';
+const WHITE_VIEW_LIMIT = 4;
 const CATEGORIES = [
   { key: 'white', title: 'White Background' }, { key: 'lifestyle', title: 'Lifestyle' },
   { key: 'infographic', title: 'Infographic' }, { key: 'dimension', title: 'Dimension' },
@@ -185,13 +186,15 @@ function StudioApp({ onLogout }) {
   }
   function patch(id, data) { setProducts(prev => prev.map(p => p.id === id ? { ...p, ...data } : p)); }
   function quantity(id, key, delta) {
-    setProducts(prev => prev.map(p => p.id === id ? {
-      ...p,
-      counts: { ...p.counts, [key]: Math.max(0, p.counts[key] + delta) },
-    } : p));
+    setProducts(prev => prev.map(p => {
+      if (p.id !== id) return p;
+      const count = Math.max(0, p.counts[key] + delta);
+      const nextCount = key === 'white' ? Math.min(WHITE_VIEW_LIMIT, count) : count;
+      return { ...p, counts: { ...p.counts, [key]: nextCount } };
+    }));
   }
   function applyPreset() {
-    const fullSet = { white: 4, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 };
+    const fullSet = { white: WHITE_VIEW_LIMIT, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 };
     setProducts(prev => prev.map(p => p.selected ? {
       ...p,
       counts: { ...fullSet },
@@ -450,7 +453,22 @@ function StudioApp({ onLogout }) {
             {LOCAL_PREVIEW && <div className="notice full">
               New White angles, Lifestyle, Infographic, and Close-up can be selected here. Real generation for those options requires a Gemini connection.
             </div>}
-            <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div><div className="qty-grid">{CATEGORIES.map(c => <div className="qty" key={c.key}><span>{c.title}</span><div className="count"><button onClick={() => quantity(p.id, c.key, -1)} aria-label={`Decrease ${c.title}`}><Minus size={14} /></button><strong>{p.counts[c.key]}</strong><button onClick={() => quantity(p.id, c.key, 1)} aria-label={`Increase ${c.title}`}><Plus size={14} /></button></div></div>)}</div><div className="sku-extras">
+            <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div>
+              <div className="qty-grid">
+                {CATEGORIES.map(c => <div className="qty" key={c.key}>
+                  <span>{c.title}</span>
+                  <div className="count">
+                    <button onClick={() => quantity(p.id, c.key, -1)} aria-label={`Decrease ${c.title}`}><Minus size={14} /></button>
+                    <strong>{p.counts[c.key]}</strong>
+                    <button
+                      disabled={c.key === 'white' && p.counts.white >= WHITE_VIEW_LIMIT}
+                      onClick={() => quantity(p.id, c.key, 1)}
+                      aria-label={`Increase ${c.title}`}
+                    ><Plus size={14} /></button>
+                  </div>
+                </div>)}
+              </div>
+              <div className="sku-extras">
                   {/* DEMAISON_COMPACT_OPTIONS_V3: two-row compact UI; original requestImage note flow unchanged. */}
                   <label>Special instructions<input value={p.note} placeholder="Optional product-specific instructions" onChange={e => patch(p.id, { note: e.target.value })} /></label>
                   <section style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', border: '1px solid #454039', borderRadius: 12, padding: 12, background: '#1b1d22', display: 'grid', gap: 10 }}>

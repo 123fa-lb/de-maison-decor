@@ -1183,9 +1183,9 @@ async def generate(
 
     # V11.2: one product photo accepted; camera angles synthesized as needed.
 
-    if category == "white" and variation < 1:
+    if category == "white" and variation not in white_views.ANGLES:
 
-        raise HTTPException(422, "White variation must be positive")
+        raise HTTPException(422, "White variation must be between 1 and 4")
 
     if category not in CATEGORIES:
 
