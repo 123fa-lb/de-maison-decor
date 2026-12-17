@@ -197,7 +197,7 @@ def parse_items_json(raw):
 # --------------------------------------------------------------------------------------
 
 class LowMemoryCutoutUnavailable(ValueError):
-    """Low-memory mode: the photo needs the heavy segmentation model, which is not loaded on this server."""
+    """Neither local cut-out method found a usable product in low-memory mode."""
 
 
 def light_cutout(image):
@@ -208,12 +208,23 @@ def light_cutout(image):
     return threshold_cutout(image)
 
 
+def low_memory_cutout(image):
+    try:
+        return light_cutout(image)
+    except LowMemoryCutoutUnavailable:
+        from backend.services import compact_cutout
+
+        try:
+            return compact_cutout.cutout(image)
+        except ValueError as exc:
+            raise LowMemoryCutoutUnavailable("no reliable product foreground") from exc
+
+
 def default_segmenter(image):
-    """RGB PIL image -> RGBA cut-out, using the same local rembg model as the white-background flow.
-    DEMAISON_MEMORY_V5: in low-memory mode (Render) the rembg / ONNX model is never imported or downloaded."""
+    """Use local cut-out methods appropriate for the server's memory budget."""
     from backend.services import memory_guard
     if memory_guard.low_memory_mode():
-        return light_cutout(image)
+        return low_memory_cutout(image)
     try:
         import colorama.win32
         colorama.win32.winapi_test = lambda: False
