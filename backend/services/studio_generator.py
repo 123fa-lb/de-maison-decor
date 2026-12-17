@@ -1183,9 +1183,9 @@ async def generate(
 
     # V11.2: one product photo accepted; camera angles synthesized as needed.
 
-    if category == "white" and variation not in (1, 2, 3, 4):
+    if category == "white" and variation < 1:
 
-        raise HTTPException(422, "White variation must be between 1 and 4")
+        raise HTTPException(422, "White variation must be positive")
 
     if category not in CATEGORIES:
 
@@ -1379,7 +1379,7 @@ async def generate(
 
         # Variation changes framing/lighting only, NEVER the physical product.
 
-        prompt += (f"\nImage variation {max(1, min(int(variation), 30))}: "
+        prompt += (f"\nImage variation {max(1, variation)}: "
 
                    "if a different image is requested, vary only camera composition "
 
@@ -1399,31 +1399,13 @@ async def generate(
 
                   + "\n" + FINAL_CATEGORY_V8[category]
 
-                  + f"\nVariation number: {max(1, min(int(variation), 30))}. "
+                  + f"\nVariation number: {max(1, variation)}. "
 
                     "Follow the category-specific variation rule only when references support it.")
 
         if note and note.strip():
 
             prompt += "\nVerified seller notes (avoid unverified marketing claims): " + note.strip()[:600]
-
-        # V11.2: generate a distinct view even if only a front photo exists.
-
-        if category == "white":
-
-            angles = {1: "FRONT", 2: "SIDE", 3: "TOP", 4: "THREE-QUARTER"}
-
-            prompt += ("\nREQUIRED WHITE BACKGROUND CAMERA VIEW: " + angles[variation]
-
-                       + ". Make this angle visibly distinct from other requested angles. "
-
-                       + "The source image establishes product identity, color, visible details and material. "
-
-                       + "Unseen geometry is an approximation: never invent unsupported logos, "
-
-                       + "decorations, mechanisms, attachments or printed text. "
-
-                       + "Keep the whole product in a clean pure-white 1:1 studio photograph.")
 
         # DEMAISON_REFERENCE_V13: paid image prompt, no extra calls.
 
@@ -1453,25 +1435,12 @@ async def generate(
 
         prompt += "\n\nV17 FINAL DELIVERABLE: " + V17_REFERENCE_GUIDE.get(category, "")
 
-        if category == "white":
-
-            views = {1:"FRONT: eye-level, product facing camera", 2:"SIDE: true 90-degree profile, distinct visible silhouette", 3:"TOP: direct overhead 90-degree downward camera", 4:"THREE QUARTER: diagonal 45-degree perspective"}
-            prompt += "\nMANDATORY DISTINCT CAMERA POSE: " + views.get(variation, "FRONT")
-
         prompt += "\nNEVER output an 8-panel reference sheet. ONE final image for this request. Do not crop or truncate the product, arrows, captions or circular details."
 
         # V18: final category-specific, reference-style quality direction.
 
         prompt += "\n\nV18 FINAL IMAGE QUALITY REQUIREMENTS: " + V18_REVIEW_QUALITY.get(category, "")
         prompt += "\nOutput ONE standalone final image for this request. Never output multi-panel contact sheet or numbered collage. Ensure all graphic elements are safely inside the canvas."
-
-        # V19: focused correction only. Keep other categories and dimension logic untouched.
-        # V40: the former `elif category == "closeup"` macro directive was removed;
-        # the Close-up prompt is now built once, at the end, by build_closeup_prompt().
-
-        if category == "white" and variation == 2:
-
-            prompt += "\n\nV19 FINAL SIDE VIEW DIRECTIVE: " + V19_TARGETED_INSTRUCTIONS["side"]
 
         # DEMAISON_V22_THREE_GEMINI_PROMPTS: infographic and dimension only (V40: closeup excluded).
 

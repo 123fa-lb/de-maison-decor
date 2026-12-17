@@ -286,8 +286,8 @@ async def maison_generate(
     if category not in MAISON_CATEGORIES:
         raise HTTPException(400, "Unsupported image category")
     if category == "white":
-        if variation not in (1, 2, 3, 4):
-            raise HTTPException(422, "White variation must be between 1 and 4")
+        if variation < 1:
+            raise HTTPException(422, "White variation must be positive")
         if variation == 1:
             from backend.services.studio_generator import _white_local_response
             return await _white_local_response(file, sku, variation, False)

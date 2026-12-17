@@ -130,15 +130,6 @@ function uploadedWhiteView(files, number) {
   return primary ? { file: primary, source: 'primary' } : null;
 }
 
-function quantityLimit(product, category) {
-  if (!LOCAL_PREVIEW || category === 'dimension') return category === 'white' ? 4 : 30;
-  if (category !== 'white') return 0;
-
-  const angles = [1, 2, 3, 4];
-  const firstMissing = angles.find(angle => !uploadedWhiteView(product.files, angle));
-  return firstMissing === undefined ? angles.length : firstMissing - 1;
-}
-
 function StudioApp({ onLogout }) {
   const imageRef = useRef(null), folderRef = useRef(null), zipRef = useRef(null);
   const [page, setPage] = useState('create'), [step, setStep] = useState(1);
@@ -196,16 +187,14 @@ function StudioApp({ onLogout }) {
   function quantity(id, key, delta) {
     setProducts(prev => prev.map(p => p.id === id ? {
       ...p,
-      counts: { ...p.counts, [key]: Math.max(0, Math.min(quantityLimit(p, key), p.counts[key] + delta)) },
+      counts: { ...p.counts, [key]: Math.max(0, p.counts[key] + delta) },
     } : p));
   }
   function applyPreset() {
     const fullSet = { white: 4, lifestyle: 1, infographic: 1, dimension: 1, closeup: 1 };
     setProducts(prev => prev.map(p => p.selected ? {
       ...p,
-      counts: LOCAL_PREVIEW
-        ? { ...blankCounts(), white: Math.min(1, quantityLimit(p, 'white')), dimension: 1 }
-        : { ...fullSet },
+      counts: { ...fullSet },
     } : p));
   }
   // DEMAISON_MULTI_ITEM_DIMENSIONS_V1: optional per-item measurements; the single-product flow is unchanged.
@@ -457,11 +446,11 @@ function StudioApp({ onLogout }) {
               <input ref={batchImagesRef} type="file" hidden multiple accept="image/jpeg,image/png,image/webp" onChange={e => { const files = [...e.target.files]; e.target.value = ''; handleImport(files, 'photos'); }} /><input ref={folderRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'folder'); }} /><input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'zip'); }} />
             </section><div className="notice full"><ShieldCheck size={18} /> Original images remain unchanged. The final ZIP contains one folder per SKU, with images numbered directly inside each SKU folder.</div></div>}
           {step === 2 && <><div className="section-top"><div><h2>Configure image creation</h2><p>{products.length} SKU(s) imported · {total} images selected</p></div><button className="secondary" onClick={() => setStep(1)}><ArrowLeft size={16} /> Change upload</button></div>
-            <div className="toolbar"><div className="presets"><button onClick={applyPreset}>{LOCAL_PREVIEW ? 'Local test per SKU' : 'Full set: 8 per SKU'} <small>{LOCAL_PREVIEW ? 'White + Dimension' : '4 white + 4 others'}</small></button></div><div className="search"><Search size={17} /><input placeholder="Find SKU" value={query} onChange={e => setQuery(e.target.value)} /></div></div>
+            <div className="toolbar"><div className="presets"><button onClick={applyPreset}>Full set: 8 per SKU <small>4 white + 4 others</small></button></div><div className="search"><Search size={17} /><input placeholder="Find SKU" value={query} onChange={e => setQuery(e.target.value)} /></div></div>
             {LOCAL_PREVIEW && <div className="notice full">
-              This preview runs Dimension and White Background from your uploaded photos. New White angles, Lifestyle, Infographic, and Close-up require a Gemini-enabled build.
+              New White angles, Lifestyle, Infographic, and Close-up can be selected here. Real generation for those options requires a Gemini connection.
             </div>}
-            <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div><div className="qty-grid">{CATEGORIES.map(c => <div className="qty" key={c.key}><span>{c.title}</span><div className="count"><button onClick={() => quantity(p.id, c.key, -1)} aria-label={`Decrease ${c.title}`}><Minus size={14} /></button><strong>{p.counts[c.key]}</strong><button disabled={LOCAL_PREVIEW && p.counts[c.key] >= quantityLimit(p, c.key)} onClick={() => quantity(p.id, c.key, 1)} aria-label={`Increase ${c.title}`}><Plus size={14} /></button></div></div>)}</div><div className="sku-extras">
+            <div className="sku-list">{visible.map(p => <section className="sku-card" key={p.id}><div className="sku-header"><label className="sku-title"><input type="checkbox" checked={p.selected} onChange={e => patch(p.id, { selected: e.target.checked })} /><span className="sku-icon"><Package size={19} /></span><span><strong>{p.sku}</strong><small>{p.files.length} original photo(s)</small></span></label><b>{Object.values(p.counts).reduce((s, n) => s + n, 0)} images</b></div><div className="thumbs">{p.files.slice(0, 5).map((f, i) => <FileThumb key={`${p.id}-${i}`} file={f} />)}{p.files.length > 5 && <span>+{p.files.length - 5}</span>}</div><div className="qty-grid">{CATEGORIES.map(c => <div className="qty" key={c.key}><span>{c.title}</span><div className="count"><button onClick={() => quantity(p.id, c.key, -1)} aria-label={`Decrease ${c.title}`}><Minus size={14} /></button><strong>{p.counts[c.key]}</strong><button onClick={() => quantity(p.id, c.key, 1)} aria-label={`Increase ${c.title}`}><Plus size={14} /></button></div></div>)}</div><div className="sku-extras">
                   {/* DEMAISON_COMPACT_OPTIONS_V3: two-row compact UI; original requestImage note flow unchanged. */}
                   <label>Special instructions<input value={p.note} placeholder="Optional product-specific instructions" onChange={e => patch(p.id, { note: e.target.value })} /></label>
                   <section style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', border: '1px solid #454039', borderRadius: 12, padding: 12, background: '#1b1d22', display: 'grid', gap: 10 }}>
@@ -523,7 +512,7 @@ function StudioApp({ onLogout }) {
             </section>}
             <div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Back to SKU settings</button><button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Export approved images</button></div></>}
           <ErrorText value={error} />
-          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. {LOCAL_PREVIEW ? 'These outputs use local processing.' : 'Uploaded White views and Dimension render locally. New White angles, Lifestyle, Infographic and Close-up use Gemini credits.'}</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
+          {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button><Sparkles size={26} className="gold" /><h2>Start creating?</h2><p>{selected.length} SKU(s), {total} images. Uploaded White views and Dimension render locally. New White angles, Lifestyle, Infographic and Close-up use Gemini credits.</p><div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Confirm & create</button></div></div></div>}
         </>}
       </div>
       <nav className="mobile-nav"><button className={page === 'create' ? 'active' : ''} onClick={() => setPage('create')}><ImagePlus size={19} /> Create</button><button className={page === 'usage' ? 'active' : ''} onClick={() => setPage('usage')}><BarChart3 size={19} /> Usage</button><button type="button" className={page === 'history' ? 'active' : ''} onClick={() => setPage('history')}><Layers size={19} /> Images</button></nav>

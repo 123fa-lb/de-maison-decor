@@ -1,6 +1,6 @@
 # DEMAISON_WHITE_VIEWS_V5
 """
-White-background product views: four meaningfully different angles, hybrid local / Gemini.
+White-background product views with four standard angles and additional Gemini angles.
 
   Angle 1  FRONT / PRIMARY HERO   the main product-facing view, entire product or set, centred
   Angle 2  THREE-QUARTER          about 45 degrees, front and side together, true depth
@@ -45,7 +45,7 @@ def angle_for_variation(variation):
         v = int(variation)
     except (TypeError, ValueError):
         v = 1
-    return v if v in ANGLES else 1
+    return max(1, v)
 
 
 def has_uploaded_view(variation, angle_source):
@@ -55,12 +55,22 @@ def has_uploaded_view(variation, angle_source):
 
 def build_white_prompt(variation, identity="", note="", *, reference_angle=0):
     """ONE authoritative prompt for a Gemini white-background view."""
-    title, pose = ANGLES[angle_for_variation(variation)]
+    angle = angle_for_variation(variation)
+    if angle in ANGLES:
+        title, pose = ANGLES[angle]
+    else:
+        offset = angle - len(ANGLES) - 1
+        # Large steps around the product keep successive views separated.
+        azimuth = (135 + offset * 137) % 360
+        elevation = (20, 35, 50, 65)[offset % 4]
+        title = "ALTERNATE CAMERA VIEW"
+        pose = (f"the camera positioned about {azimuth} degrees clockwise around the product from the front, "
+                f"at an elevation of {elevation} degrees above level")
     sections = [
         "You are a professional e-commerce product photographer. Produce ONE premium, photorealistic, square 1:1 "
         "catalogue photograph of the real product(s) in the attached photographs on a pure white (#FFFFFF) seamless "
         "background.",
-        f"REQUIRED CAMERA VIEW - ANGLE {angle_for_variation(variation)}: {title}.",
+        f"REQUIRED CAMERA VIEW - ANGLE {angle}: {title}.",
         "COMPOSITION\n- The entire product or complete set is visible, centred, comfortably large (about 75-85% of "
         "the frame) with a clear safety margin; nothing cropped.\n- Pure #FFFFFF background, no props, no text, no "
         "border; a subtle natural contact shadow only. Soft, even studio lighting; true-to-life colours and finish.",
