@@ -29,21 +29,20 @@ def _utcnow():
     return datetime.now(timezone.utc)
 
 
-def _store(data, sku, category):
+def _store(data, sku, category, white_mode=None):
     if not data or len(data) > 30 * 1024 * 1024:
         raise ValueError("Image size is outside the archive limit")
     created = _utcnow()
     bucket = GridFSBucket(database(), bucket_name=BUCKET)
-    bucket.upload_from_stream(
-        "image.jpg",
-        data,
-        metadata={
-            "created_at": created,
-            "expires_at": created + RETENTION,
-            "sku": sku[:180] or "Unassigned",
-            "category": category[:60] or "Image",
-        },
-    )
+    metadata = {
+        "created_at": created,
+        "expires_at": created + RETENTION,
+        "sku": sku[:180] or "Unassigned",
+        "category": category[:60] or "Image",
+    }
+    if category == "white" and white_mode:
+        metadata["white_mode"] = white_mode
+    bucket.upload_from_stream("image.jpg", data, metadata=metadata)
 
 
 def cleanup():
@@ -85,7 +84,7 @@ def start_history_cleanup():
 
 async def archive_generated_image(request, call_next):
     response = await call_next(request)
-    routes = ("/api/studio/generate", "/api/studio/compose-local", "/api/maison/generate")
+    routes = ("/api/studio/generate", "/api/studio/white", "/api/studio/compose-local", "/api/maison/generate")
     if (request.method != "POST" or request.url.path not in routes or response.status_code != 200
             or response.headers.get("X-DeMaison-Review") == "failed"
             or not response.headers.get("content-type", "").startswith("image/jpeg")):
@@ -98,7 +97,7 @@ async def archive_generated_image(request, call_next):
     for name in ("content-length", "x-demaison-sku", "x-demaison-category"):
         headers.pop(name, None)
     try:
-        await run_in_threadpool(_store, body, sku, category)
+        await run_in_threadpool(_store, body, sku, category, response.headers.get("X-DeMaison-White-Mode"))
         headers["x-demaison-history"] = "saved"
     except Exception as exc:
         log.warning("Generated image could not be archived (%s)", type(exc).__name__)
@@ -131,7 +130,7 @@ def list_images(limit: int = 300):
             created = created.replace(tzinfo=timezone.utc)
         images.append({
             "id": str(doc["_id"]), "created_at": created.isoformat(),
-            "sku": meta["sku"], "category": meta["category"], "size": doc["length"],
+            "sku": meta["sku"], "category": meta["category"], "size": doc["length"], "white_mode": meta.get("white_mode"),
         })
     images.extend(_legacy_list(limit))
     images.sort(key=lambda row: row["created_at"], reverse=True)

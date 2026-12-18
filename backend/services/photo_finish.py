@@ -11,7 +11,8 @@ from backend.services import memory_guard
 FINISHING = (
     "Re-light the real product as a professional photograph. Correct uneven exposure, lighting colour casts, "
     "harsh glare and background spill from the reference, while preserving the product's real colour and normal "
-    "highlights and shadows. Remove temporary dust, lint, fingerprints, smudges and isolated camera artifacts. "
+    "highlights and shadows. Remove temporary dust, lint, fingerprints, smudges, isolated camera artifacts and "
+    "small superficial hairline scratches on otherwise intact surfaces. "
     "Match the surface to what is visible in the references, including grain, weave, glaze, patina, stitchwork "
     "and markings. Use light and contrast appropriate to its sheen and transparency. Preserve structural wear "
     "and marks that may be part of the material. Never blur away texture, repaint, invent missing detail, or "
@@ -25,7 +26,7 @@ STUDIO_BACKDROP = (
 )
 
 
-def clean_incidental_specks(image, alpha=None):
+def clean_incidental_specks(image, alpha=None, *, minor_scratches=False):
     """Replace sparse, tiny outliers on flat pixels. Leave contours, texture and larger marks alone."""
     import cv2
 
@@ -49,13 +50,19 @@ def clean_incidental_specks(image, alpha=None):
 
     _, labels, stats, _ = cv2.connectedComponentsWithStats(suspects.astype(np.uint8), connectivity=8)
     widths, heights, areas = (stats[:, i] for i in (cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT, cv2.CC_STAT_AREA))
-    small = (widths <= 2 * radius) & (heights <= 2 * radius) & (areas <= radius * radius)
-    small[0] = False
-    count = int(small.sum())
+    fixable = (widths <= 2 * radius) & (heights <= 2 * radius) & (areas <= radius * radius)
+    if minor_scratches:
+        length = np.maximum(widths, heights)
+        # Limit scratch retouching to short highlights across an otherwise flat surface.
+        bright = np.bincount(labels[suspects], weights=(gray[suspects] > median[suspects]), minlength=len(stats))
+        fixable |= ((length > 2 * radius) & (length <= 5 * radius)
+                    & (areas >= length) & (areas <= 2 * length) & (bright >= areas))
+    fixable[0] = False
+    count = int(fixable.sum())
     if not 1 <= count <= 12:
         return image, 0
 
-    replace = small[labels]
+    replace = fixable[labels]
     cleaned = rgb.copy()
     cleaned[replace] = cv2.medianBlur(rgb, window)[replace]
     result = Image.fromarray(cleaned)
@@ -64,14 +71,15 @@ def clean_incidental_specks(image, alpha=None):
     return result, count
 
 
-def polish_jpeg(data):
+def polish_jpeg(data, *, reframe=None):
     """Apply the same finishing before review on both the first result and a corrective retry."""
     with memory_guard.heavy_section("photo-finishing"):
         with Image.open(BytesIO(data)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
-        finished, removed = clean_incidental_specks(image)
-        if not removed:
+        finished, removed = clean_incidental_specks(image, minor_scratches=True)
+        reframed = reframe(finished) if reframe is not None else None
+        if reframed is None and not removed:
             return data
         output = BytesIO()
-        finished.save(output, "JPEG", quality=96, subsampling=0)
+        (finished if reframed is None else reframed).save(output, "JPEG", quality=96, subsampling=0)
         return output.getvalue()

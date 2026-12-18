@@ -1,93 +1,24 @@
-# DEMAISON_WHITE_VIEWS_V5
-"""
-White-background product views: four meaningfully different angles, hybrid local / Gemini.
-
-  Angle 1  FRONT / PRIMARY HERO   the main product-facing view, entire product or set, centred
-  Angle 2  THREE-QUARTER          about 45 degrees, front and side together, true depth
-  Angle 3  SIDE / PROFILE         thickness, depth, structure or handle design
-  Angle 4  TOP / OVERHEAD         top-down (utensils, bowls, trays, plates, sets); for products where overhead is
-                                  unsuitable, a meaningful elevated rear / high alternate angle instead
-
-The uploaded view is cleaned locally from original pixels when its cut-out is reliable.
-Gemini generates views that are absent from the reference photos.
-"""
+"""Render square White Background photos and detail crops from uploaded views."""
 
 from io import BytesIO
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
-from backend.services.photo_finish import FINISHING, clean_incidental_specks
+from backend.services.photo_finish import clean_incidental_specks
 
 CANVAS = 2000
-FILL = 0.80                     # longest product side as a fraction of the canvas
-MAX_UPSCALE = 1.6               # never enlarge the photo more than this (quality)
-
-ANGLES = {
-    1: ("FRONT / PRIMARY HERO VIEW",
-        "the main product-facing view at about eye level, exactly like a premium marketplace hero shot: the entire "
-        "product or complete set visible, centred, natural proportions"),
-    2: ("THREE-QUARTER VIEW",
-        "the camera moved about 45 degrees around the product so the front and one side are visible together, with "
-        "realistic depth and perspective (for a flat set: a 45-degree elevated diagonal view)"),
-    3: ("SIDE / PROFILE VIEW",
-        "a true side profile (camera rotated about 90 degrees from the front) that shows the product's thickness, "
-        "depth, structure or handle design; for flat items a low side angle that shows their thickness and curvature"),
-    4: ("TOP / OVERHEAD VIEW",
-        "a top-down overhead view looking straight down, ideal for utensils, bowls, trays, plates and sets; if an "
-        "overhead view would not show this product meaningfully (for example a tall closed object), use a high "
-        "elevated rear or alternate angle instead"),
-}
-_NAMES = {1: ("front",), 2: ("three-quarter", "three quarter", "threequarter", "45", "angle", "angled"),
-          3: ("side", "profile"), 4: ("top", "overhead", "above")}
+WHITE_VIEW_LIMIT = 4
 
 
-def angle_for_variation(variation):
-    try:
-        v = int(variation)
-    except (TypeError, ValueError):
-        v = 1
-    return v if v in ANGLES else 1
-
-
-def has_uploaded_view(variation, angle_source):
-    source = str(angle_source or "").strip().lower()
-    return source == "named" or (angle_for_variation(variation) == 1 and source == "primary")
-
-
-def build_white_prompt(variation, identity="", note="", *, reference_angle=0):
-    """ONE authoritative prompt for a Gemini white-background view."""
-    title, pose = ANGLES[angle_for_variation(variation)]
-    sections = [
-        "You are a professional e-commerce product photographer. Produce ONE premium, photorealistic, square 1:1 "
-        "catalogue photograph of the real product(s) in the attached photographs on a pure white (#FFFFFF) seamless "
-        "background.",
-        f"REQUIRED CAMERA VIEW - ANGLE {angle_for_variation(variation)}: {title}.",
-        "COMPOSITION\n- The entire product or complete set is visible, centred, comfortably large (about 75-85% of "
-        "the frame) with a clear safety margin; nothing cropped.\n- Pure #FFFFFF background, no props, no text, no "
-        "border; a subtle natural contact shadow only. Soft, even studio lighting; true-to-life colours and finish.",
-    ]
-    viewpoint = f"The first reference is a {ANGLES[reference_angle][0].lower()}." if reference_angle in ANGLES else ""
-    sections.insert(2, " ".join(part for part in [
-        pose[0].upper() + pose[1:] + ".", viewpoint,
-        "Render a distinct camera position showing the requested perspective and depth.",
-        "For a single reference, use it as the product identity and make the new view visibly distinct from it.",
-        "When an unlabelled reference already matches the target, use a distinct nearby camera position.",
-        "Show the angle through changed visible surfaces, depth and foreshortening, even on a round product. "
-        "Do not rotate, flip, or warp the reference photo to imitate a new angle.",
-    ] if part))
-    if identity:
-        sections.append(identity)
-    sections.append("PARTS AND UNSEEN SURFACES\n- Inspect every visible part before rendering, including its outline, "
-                    "placement, and attachment. Keep handles, caps, supports, hardware and decorations exactly as "
-                    "photographed. Never replace them with a more typical design for this product type. Only the "
-                    "camera moves. Keep unseen surfaces plain and consistent with the photo; never invent markings, "
-                    "logos, engravings, joints or parts to make an angle look different.")
-    sections.append("SURFACE FINISH\n" + FINISHING)
-    cleaned = " ".join(str(note or "").split())[:400]
-    if cleaned:
-        sections.append("SELLER NOTES (facts only, never shown as text): " + cleaned)
-    return "\n\n".join(sections)
+def source_view(variation, has_second):
+    if variation == 2:
+        return (1, "local-alternate") if has_second else (0, "local-tight")
+    if variation == 3:
+        return 0, "local-detail-a"
+    if variation == 4:
+        return int(has_second), "local-detail-b"
+    return 0, "local-original"
 
 
 def _mask_report(alpha):
@@ -103,13 +34,13 @@ def _mask_report(alpha):
                                                                      int(xs.max()) + 1, int(ys.max()) + 1)}
 
 
-def local_white(image_bytes, segmenter=None):
+def local_white(image_bytes, segmenter=None, *, mode="local-original"):
     """
     -> (JPEG bytes, report) of the uploaded photo's product on pure white, or (None, report) when the local
     cut-out is not reliable enough. Original product pixels are preserved.
     """
     from backend.services import dimension_local as dl
-    report = {"mode": "local", "reliable": False}
+    report = {"mode": mode, "reliable": False}
     with Image.open(BytesIO(image_bytes)) as src:
         if src.width * src.height > 50_000_000:
             report["reason"] = "image too large"
@@ -140,10 +71,31 @@ def local_white(image_bytes, segmenter=None):
     pad = max(4, int(0.01 * max(image.size)))
     box = (max(0, x0 - pad), max(0, y0 - pad), min(image.width, x1 + pad), min(image.height, y1 + pad))
     cut = rgba.crop(box)
-    cut, removed = clean_incidental_specks(cut, cut.getchannel("A"))
+    cut, removed = clean_incidental_specks(cut, cut.getchannel("A"), minor_scratches=True)
     del rgba, alpha
     bw, bh = x1 - x0, y1 - y0
-    scale = min(FILL * CANVAS / max(bw, bh), MAX_UPSCALE)
+    if mode in ("local-detail-a", "local-detail-b"):
+        mask = np.asarray(cut.getchannel("A")) >= 128
+        ys, xs = np.nonzero(mask)
+        major = xs if bw >= bh else ys
+        split = (major.min() + major.max()) / 2
+        selected = major <= split if mode == "local-detail-a" else major > split
+        cx = int(np.median(xs[selected]))
+        cy = int(np.median(ys[selected]))
+        side = max(1, round(0.67 * max(bw, bh)))
+        left, top = cx - side // 2, cy - side // 2
+        detail = cut.crop((left, top, left + side, top + side))
+        canvas = Image.new("RGB", (side, side), "white")
+        canvas.paste(detail.convert("RGB"), mask=detail.getchannel("A"))
+        size = min(CANVAS, max(800, side * 2))
+        canvas = canvas.resize((size, size), Image.Resampling.LANCZOS)
+        report.update(reliable=True, specks_cleaned=removed)
+        buf = BytesIO()
+        canvas.save(buf, "JPEG", quality=95, subsampling=0)
+        return buf.getvalue(), report
+
+    fill, max_upscale = (0.92, 2.0) if mode == "local-tight" else (0.80, 1.6)
+    scale = min(fill * CANVAS / max(bw, bh), max_upscale)
     nw, nh = max(1, round(cut.width * scale)), max(1, round(cut.height * scale))
     cut = cut.resize((nw, nh), Image.Resampling.LANCZOS)
     canvas = Image.new("RGB", (CANVAS, CANVAS), (255, 255, 255))
@@ -158,9 +110,3 @@ def local_white(image_bytes, segmenter=None):
     buf = BytesIO()
     canvas.save(buf, "JPEG", quality=95, subsampling=0)
     return buf.getvalue(), report
-
-
-def finish_generated(image):
-    """Fit the complete generated frame on a square canvas without cropping or upscaling."""
-    size = min(max(image.size), CANVAS)
-    return ImageOps.pad(image, (size, size), method=Image.Resampling.LANCZOS, color="white")

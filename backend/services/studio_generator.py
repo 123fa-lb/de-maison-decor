@@ -124,7 +124,7 @@ from backend.services.maison_client_v8 import make_infographic, make_dimensions,
 # DEMAISON_CLOSEUP_V40: close-up only (pure-Python helpers, no extra dependencies)
 from backend.services.closeup_prompt import build_closeup_prompt
 from backend.services.closeup_analysis import analyze_feature, feature_crop
-from backend.services.closeup_crop import finalize_closeup, assess_closeup
+from backend.services.closeup_crop import finalize_closeup, assess_closeup, reframe_white_set
 # DEMAISON_FIX_V4: consolidated infographic prompt, lifestyle scale control, QA gate
 from backend.services.infographic_prompt import build_infographic_prompt, resolve_theme, design_recipe
 from backend.services.lifestyle_scale import plan_lifestyle_scale, build_lifestyle_prompt, parse_dimensions_cm, verify_lifestyle_result, qa_warning_header
@@ -1099,32 +1099,43 @@ def _local_multi(data, items):
     return result, layout
 
 
-def _run_heavy(tag, fn, *args):
+def _run_heavy(tag, fn, *args, **kwargs):
     """DEMAISON_MEMORY_V5: run a heavy local image job while holding the one-job-at-a-time slot."""
     with memory_guard.heavy_section(tag):
-        return fn(*args)
+        return fn(*args, **kwargs)
 # DEMAISON_DIMENSION_LOCAL_V4_END
 
 
-async def _white_local_response(upload, sku, variation, regeneration):
+async def _white_local_response(upload, sku, variation, regeneration, mode="local-original"):
     data = await upload.read(20 * 1024 * 1024 + 1)
     if not data or len(data) > 20 * 1024 * 1024:
         raise HTTPException(422, "Reference image is missing or exceeds 20 MB.")
 
     try:
-        content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data)
+        content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data, mode=mode)
     except (OSError, ValueError):
         raise HTTPException(422, "This reference photo could not be opened.") from None
-    print(f"[MAISON STUDIO] {sku}/white angle {variation} cut-out: {report}", flush=True)
+    print(f"[MAISON STUDIO] {sku}/white #{variation}: {report}", flush=True)
 
-    await asyncio.to_thread(maison_record, sku, "white", "local-original", bool(content),
+    await asyncio.to_thread(maison_record, sku, "white", mode, bool(content),
                             variation=variation, regeneration=regeneration, provider_calls=[])
     if not content:
         raise HTTPException(422, cm.PLAIN_BACKGROUND)
     headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""),
-               "X-DeMaison-Category": "white", "X-DeMaison-White-Mode": "local-original"}
+               "X-DeMaison-Category": "white", "X-DeMaison-White-Mode": mode}
     headers.update(cm.headers(*cm.status("ready")))
     return Response(content=content, media_type="image/jpeg", headers=headers)
+
+
+@router.post("/white")
+async def generate_local_white(files: list[UploadFile] = File(...), sku: str = Form("Product"),
+                               variation: int = Form(1), regeneration: bool = Form(False)):
+    if not files or len(files) > 6:
+        raise HTTPException(422, "Provide 1 to 6 reference images")
+    if not 1 <= variation <= white_views.WHITE_VIEW_LIMIT:
+        raise HTTPException(422, "White variation must be between 1 and 4")
+    index, mode = white_views.source_view(variation, len(files) > 1)
+    return await _white_local_response(files[index], sku, variation, regeneration, mode)
 
 
 def _review_state(category, multi_verdict, single_dim_status, infographic_check, product_set, qa_header,
@@ -1135,8 +1146,6 @@ def _review_state(category, multi_verdict, single_dim_status, infographic_check,
         return cm.status({"passed": "ready", "failed": "failed"}.get(status, "review"))
     if category == "infographic":
         return cm.status("ready" if infographic_check == "passed" else "review")
-    if category == "white":
-        return cm.status("ready" if qa_header == "accepted" else "review")
     if category == "lifestyle":
         if product_set is not None and not product_set.confident:
             return cm.status("review")
@@ -1180,20 +1189,13 @@ async def generate(
     diameter: str = Form(""),
     # DEMAISON_IDENTITY_V5: the seller's piece names (multi-item list, JSON list) for identity in every category.
     item_names: str = Form(""),
-    # DEMAISON_WHITE_VIEWS_V5: "primary" (first photo, angle 1), "named" (file named for this angle) or "".
-    angle_source: str = Form(""),
-    reference_angle: int = Form(0),
     # The seller's own infographic wording (also merged into the note by the frontend).
     infographic_text: str = Form(""),
-    white_comparisons: list[UploadFile] | None = File(None),
 
 ):
 
-    # V11.2: one product photo accepted; camera angles synthesized as needed.
-
-    if category == "white" and variation not in white_views.ANGLES:
-
-        raise HTTPException(422, "White variation must be between 1 and 4")
+    if category == "white":
+        return await generate_local_white(files, sku, variation, regeneration)
 
     if category not in CATEGORIES:
 
@@ -1243,16 +1245,10 @@ async def generate(
         except single_dim.DimensionInputError as exc:
             raise HTTPException(422, str(exc))
 
-    # Dimensions and supplied White angles return before looking up Gemini settings.
+    # Dimensions return before looking up Gemini settings.
     if category == "dimension":
         return await _local_dimension_response(files, multi_items, single_dim_spec, width, height, depth, unit,
                                                diameter, sku, variation, regeneration)
-
-    if category == "white":
-        if variation == 1 and len(files) == 1 and not angle_source.strip():
-            angle_source = "primary"
-        if white_views.has_uploaded_view(variation, angle_source):
-            return await _white_local_response(files[0], sku, variation, regeneration)
 
     meter = None
     first_reference_bytes = b""
@@ -1281,15 +1277,6 @@ async def generate(
     try:
 
         parts = []
-        comparison_parts = []
-        if category == "white" and white_comparisons:
-            if len(white_comparisons) > len(white_views.ANGLES) - 1:
-                raise HTTPException(422, cm.GENERATION_FAILED)
-            for upload in white_comparisons:
-                data = await upload.read(4 * 1024 * 1024 + 1)
-                if not data or len(data) > 4 * 1024 * 1024:
-                    raise HTTPException(422, cm.GENERATION_FAILED)
-                comparison_parts.append(await asyncio.to_thread(catalog_quality.comparison_part, types, data))
 
         for file_index, file in enumerate(files):
 
@@ -1362,7 +1349,7 @@ async def generate(
 
         # DEMAISON_PRODUCT_COUNT_V1: FREE local count of the products in the first reference photo, so a set is
         # shown completely (Infographic, Lifestyle). Uncertain counts are flagged, never guessed.
-        if category in ("infographic", "lifestyle", "closeup", "white") and os.getenv("DEMAISON_PRODUCT_COUNT", "1").strip() != "0":
+        if category in ("infographic", "lifestyle", "closeup") and os.getenv("DEMAISON_PRODUCT_COUNT", "1").strip() != "0":
             if category == "closeup":
                 product_set = await asyncio.to_thread(closeup_multi.count_reference_products, parts, note, set_count)
             else:
@@ -1763,13 +1750,6 @@ Generate ONE clean dimension image using Gemini.
                 prompt = closeup_multi.build_auto_closeup_prompt(note, len(files))
             else:
                 prompt = build_closeup_prompt(note)
-        if category == "white":
-            prompt = white_views.build_white_prompt(
-                variation,
-                product_identity.identity_block(product_set, seller_names, len(files), "photograph"),
-                note,
-                reference_angle=reference_angle,
-            )
 
         # DEMAISON_SINGLE_DIMENSION_V1: ONE authoritative single-product dimension prompt. It REPLACES the
         # stacked historical blocks above, which contradicted each other ("the server will add arrows" vs
@@ -1785,18 +1765,6 @@ Generate ONE clean dimension image using Gemini.
                 multi_refs = [multi_clean_part]
             prompt = mig.build_prompt(multi_items, positions=multi_positions, note=note, layout=multi_layout)
         parts.append(types.Part.from_text(text=prompt))
-        if category == "white" and comparison_parts:
-            parts.extend([
-                types.Part.from_text(text=(
-                    "The following images are previously delivered angles to avoid repeating. Use only the first "
-                    f"{len(original_parts)} uploaded photos as the source of product identity."
-                )),
-                *comparison_parts,
-                types.Part.from_text(text=(
-                    "Produce the requested new angle. Compare visible surfaces, openings and depth with the prior "
-                    "views. Change the camera side or elevation visibly, while preserving the authentic product."
-                )),
-            ])
 
         meter = _UsageMeter(gemini_client.connect(key))
         client = meter
@@ -1843,6 +1811,11 @@ Generate ONE clean dimension image using Gemini.
                     full_ref.thumbnail((3000, 3000))
                     crop_img, crop_info = feature_crop([full_ref], {**analysis, "image_index": 0},
                                                        context_scale=1.05 if group else 1.30)
+                    if group and crop_img is not None:
+                        reframed = reframe_white_set(crop_img)
+                        if reframed is not None:
+                            crop_img = reframed
+                            crop_info["trimmed_set_margins"] = True
                     if crop_img is not None:
                         crop_buf = BytesIO()
                         crop_img.save(crop_buf, "JPEG", quality=95)
@@ -1910,7 +1883,7 @@ Generate ONE clean dimension image using Gemini.
         config = types.GenerateContentConfig(
             response_modalities=["IMAGE", "TEXT"],
         )
-        if category in ("white", "lifestyle", "infographic", "closeup"):
+        if category in ("lifestyle", "infographic", "closeup"):
             try:
                 image_config_cls = getattr(types, "ImageConfig", None)
                 if image_config_cls is not None:
@@ -1988,11 +1961,11 @@ Generate ONE clean dimension image using Gemini.
         qa_header = None
         qa_warnings = None
         qa_extra_usage = (0, 0)
-        if category in ("white", "closeup", "infographic"):
+        if category in ("closeup", "infographic"):
             result_bytes, catalog_status = await asyncio.to_thread(
                 catalog_quality.check_generated, f"{sku}/{category} #{variation}", client, types, model,
                 config, parts, result_bytes, response, category=category, originals=original_parts,
-                comparisons=comparison_parts, variation=variation, set_expected=closeup_is_multi,
+                set_expected=closeup_is_multi,
                 feature=closeup_feature, wording=infographic_text, note=note,
             )
             if result_bytes is None:
@@ -2067,7 +2040,7 @@ Generate ONE clean dimension image using Gemini.
             # Never overlay another infographic or measurement arrows on the model result.
             # Non-white images should fill square without blurred sidebars.
 
-            canvas = white_views.finish_generated(source) if category == "white" else source
+            canvas = source
             # DEMAISON_UNIVERSAL_INFOGRAPHIC_COMPOSE_V1
             if category == "infographic":
                 from backend.services.infographic_composer import compose_infographic
@@ -2121,8 +2094,6 @@ Generate ONE clean dimension image using Gemini.
         response_headers = {"Cache-Control": "no-store"}
         response_headers["X-DeMaison-SKU"] = quote(str(sku)[:180], safe="")
         response_headers["X-DeMaison-Category"] = str(category)[:60]
-        if category == "white":
-            response_headers["X-DeMaison-White-Mode"] = "generated-view"
         if multi_items is not None:
             response_headers["X-DeMaison-Dimension-Mode"] = "gemini-multi-item"
             response_headers["X-DeMaison-Dimension-Verified"] = multi_verdict.status
