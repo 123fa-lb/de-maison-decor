@@ -78,9 +78,15 @@ usage is recorded in `image_usage`. The report displays usage from generation
 responses, and links to AI Studio for the actual prepaid balance.
 
 
-### White angles and Dimension
+### Gemini generation and Render
 
-White Background uses supplied photos and a self-hosted renderer for supported new camera angles. Follow [SETUP_V6.md](SETUP_V6.md) to connect it. Gemini generates Lifestyle, Infographic and Close-up. Both Dimension modes use the local renderer and entered measurements.
+White Background, Lifestyle, Infographic and Close-up run through Gemini. Both Dimension modes render on the backend using the supplied measurements. Keep `GEMINI_API_KEY` in Render's environment. The default White model is `gemini-3.1-flash-image` and its default resolution is 2K. `GEMINI_WHITE_IMAGE_MODEL` and `DEMAISON_WHITE_IMAGE_SIZE` allow per-deployment overrides. The PC-renderer settings from V6 are no longer read.
+
+Deploy the Render backend and Vercel frontend from the same revision. Run one paid White image first to confirm the production Gemini project can generate output. Check the label and the image in Generated Images. Use a complete lamp photo to check the camera views and the cutlery reference to check the grouped Close-up.
+
+### Estimated credits
+
+In Credits, enter the current prepaid balance and your INR-per-USD rate to start an estimate as of that moment. The Studio deducts subsequent recorded usage, including analysis and retries. Per-SKU spending uses the selected report period. Reset the starting balance against Google AI Studio after top-ups or spending outside the Studio. The actual prepaid balance remains in Google AI Studio. Estimates use [Gemini standard API pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
 
 ### Close-ups of product sets

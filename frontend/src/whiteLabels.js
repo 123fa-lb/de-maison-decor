@@ -1,5 +1,8 @@
-// DEMAISON_WHITE_HYBRID_V6: labels for the X-DeMaison-White-Mode header (see backend/services/white_pipeline.py).
 export const WHITE_LABELS = {
+  'gemini-front': 'Front view',
+  'gemini-three-quarter': 'Three-quarter view',
+  'gemini-side': 'Side view',
+  'gemini-high-angle': 'High-angle view',
   'photo-front': 'Original view',
   'photo-second': 'Second uploaded view',
   'view-three-quarter': 'Three-quarter view',
