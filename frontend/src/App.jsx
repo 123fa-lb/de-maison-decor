@@ -92,7 +92,7 @@ function groupedProducts(entries, type) {
 // DEMAISON_TIMEOUT_V5: every request has a time limit and a professional message (no technical details).
 const authFetch = async (url, options = {}) => {
   const controller = new AbortController();
-  const limit = url.includes('/studio/generate') || url.includes('/studio/white') ? 240000 : 90000;
+  const limit = url.includes('/studio/generate') || url.includes('/studio/white') ? 360000 : 90000;
   const timer = setTimeout(() => controller.abort(), limit);
   let response;
   try {
@@ -125,7 +125,7 @@ function rankFiles(files) {
 }
 
 function providerImageCount(products) {
-  return products.reduce((count, { counts }) => count + counts.lifestyle + counts.infographic + counts.closeup, 0);
+  return products.reduce((count, { counts }) => count + counts.white + counts.lifestyle + counts.infographic + counts.closeup, 0);
 }
 
 function StudioApp({ onLogout }) {
@@ -300,13 +300,21 @@ function StudioApp({ onLogout }) {
       form.append('set_count', String(setItems.length));
       form.append('item_names', JSON.stringify(setItems.map(i => i.name))); // DEMAISON_IDENTITY_V5
     }
-    const endpoint = type === 'white' ? 'white' : 'generate';
-    const r = await authFetch(`${API}/api/studio/${endpoint}`, { method: 'POST', body: form });
+    if (type === 'white') {
+      const comparisons = (opts.priorResults || []).filter(image =>
+        image.productId === p.id && image.category === 'white' && image.number !== number && image.blob.size <= 6 * 1024 * 1024
+      );
+      comparisons.slice(0, WHITE_VIEW_LIMIT - 1).forEach(image => form.append('white_comparisons', image.blob, 'previous-view.jpg'));
+    }
+    const r = await authFetch(`${API}/api/studio/generate`, { method: 'POST', body: form }).finally(() => {
+      if (type !== 'dimension') window.dispatchEvent(new Event('maison-usage-updated'));
+    });
     if (!r.ok || !r.headers.get('Content-Type')?.startsWith('image/')) {
       // DEMAISON_WHITE_HYBRID_V6: White Background explains what photo is needed in one clear sentence.
-      if (type === 'white') {
+      if (type === 'white' && r.status === 422) {
         const d = await r.json().catch(() => ({}));
-        if (d && d.detail && typeof d.detail.message === 'string') throw new Error(`SKU ${p.sku}: ${d.detail.message}`);
+        const detail = typeof d.detail === 'string' ? d.detail : d.detail?.message;
+        if (typeof detail === 'string') throw new Error(`SKU ${p.sku}: ${detail}`);
       }
       throw new Error(IMAGE_GENERATION_FAILED);
     }
@@ -368,7 +376,7 @@ function StudioApp({ onLogout }) {
     setResults([]); setProgress({ done: 0, total: batchTotal });
     const made = [];
     const failures = [];
-    const order = unavailable ? ['white', 'dimension'] : ['white', 'dimension', 'infographic', 'closeup', 'lifestyle'];
+    const order = unavailable ? ['dimension'] : ['white', 'dimension', 'infographic', 'closeup', 'lifestyle'];
     let done = 0;
     try {
       for (const p of batchProducts) for (const key of order) {
@@ -376,7 +384,7 @@ function StudioApp({ onLogout }) {
         for (let number = 1; number <= p.counts[key]; number++) {
           setMessage([p.sku, category.title, number + '/' + p.counts[key]].join(' · '));
           try {
-            const blob = await requestImage(p, key, number);
+            const blob = await requestImage(p, key, number, { priorResults: made });
             made.push(makeResult(p, category, number, blob, key === 'infographic' ? number - 1 : undefined));
             setResults([...made]);
             window.dispatchEvent(new Event('maison-history-updated'));
@@ -403,7 +411,7 @@ function StudioApp({ onLogout }) {
     setWorking(true); setError('');
     try {
       const designIndex = job.category.key === 'infographic' ? job.number - 1 : undefined;
-      const blob = await requestImage(p, job.category.key, job.number, { designIndex, regeneration: true });
+      const blob = await requestImage(p, job.category.key, job.number, { designIndex, regeneration: true, priorResults: results });
       const item = makeResult(p, job.category, job.number, blob, designIndex, job.id);
       setResults(old => [...old, item]);
       setFailedJobs(old => old.filter(failed => failed.id !== job.id));
@@ -424,7 +432,7 @@ function StudioApp({ onLogout }) {
     const category = CATEGORIES.find(c => c.key === item.category);
     const designIndex = item.category === 'infographic' ? (item.designIndex ?? item.number - 1) + 1 : undefined;
     try {
-      const blob = await requestImage(p, item.category, item.number, { designIndex, regeneration: true });
+      const blob = await requestImage(p, item.category, item.number, { designIndex, regeneration: true, priorResults: results });
       const updated = makeResult(p, category, item.number, blob, designIndex, item.id);
       setResults(old => old.map(r => r.id === item.id ? updated : r));
       setTimeout(() => releaseUrl(item.url), 1000);
@@ -464,8 +472,8 @@ function StudioApp({ onLogout }) {
     <main className="main">
       <header className="top"><div className="mobile-brand"><img src="/de-maison-logo.png" alt="" /> DE MAISON DECOR</div><span className="top-context">IMAGE CREATION WORKSPACE</span><button type="button" className="ma-logout-mobile" onClick={onLogout} aria-label="Log out">Logout</button></header>
       <div className="container">
-        <div className="heading"><div><div className="eyebrow">DE MAISON DECOR / STUDIO</div><h1>{page === 'history' ? 'Generated Images' : page === 'usage' ? 'Credits' : 'Image Creation'}</h1><p>{page === 'history' ? 'All generated images, saved automatically for 30 days.' : page === 'usage' ? 'View your project’s prepaid balance.' : 'Create professional product images, organized beautifully by SKU.'}</p></div></div>
-        {page === 'history' ? <GeneratedHistory /> : page === 'usage' ? <DeMaisonReport /> : <>
+        <div className="heading"><div><div className="eyebrow">DE MAISON DECOR / STUDIO</div><h1>{page === 'history' ? 'Generated Images' : page === 'usage' ? 'Credits' : 'Image Creation'}</h1><p>{page === 'history' ? 'All generated images, saved automatically for 30 days.' : page === 'usage' ? 'Track estimated credits and spending per SKU.' : 'Create professional product images, organized beautifully by SKU.'}</p></div></div>
+        {page === 'history' ? <GeneratedHistory /> : page === 'usage' ? <DeMaisonReport api={API} authFetch={authFetch} /> : <>
           <div className="stepbar"><span className={step >= 1 ? 'on' : ''}>01 Upload</span><ChevronRight size={15} /><span className={step >= 2 ? 'on' : ''}>02 Configure</span><ChevronRight size={15} /><span className={step >= 3 ? 'on' : ''}>03 Create</span><ChevronRight size={15} /><span className={step >= 4 ? 'on' : ''}>04 Download</span></div>
           {step === 1 && <div className="upload-layout">
             <section className="panel"><div className="section-kicker">SINGLE PRODUCT</div><h2>One product</h2><p>Upload one or two photos for up to four White Background camera views of the whole product.</p><button className="upload-single" disabled={uploading} onClick={() => imageRef.current?.click()}><ImagePlus size={27} /><span>Choose product photos</span><small>JPG, PNG or WEBP</small></button><input ref={imageRef} type="file" multiple hidden accept="image/jpeg,image/png,image/webp" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'single'); }} /></section>
@@ -563,7 +571,7 @@ function StudioApp({ onLogout }) {
               {confirm.total > confirm.unavailable && ' You can create the available images now.'}
             </p>}
             {!confirm.checking && !confirm.error && !confirm.unavailable && <p>
-              {confirm.products.length} SKU(s), {confirm.total} images. White Background and Dimension render locally. Lifestyle, Infographic and Close-up use Gemini credits.
+              {confirm.products.length} SKU(s), {confirm.total} images. Dimension renders locally. White Background, Lifestyle, Infographic and Close-up use Gemini credits.
             </p>}
             <div className="dialog-actions">
               <button className="secondary" onClick={() => setConfirm(null)}>Cancel</button>

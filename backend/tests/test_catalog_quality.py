@@ -82,66 +82,65 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertFalse(self.record.call_args.args[3])
         self.store.assert_not_called()
 
-    # DEMAISON_WHITE_HYBRID_V6: White Background = real photo views + self-hosted camera views, never Gemini.
-    def fake_renderer(self, rgba, names):
-        """Stands in for the self-hosted renderer: a genuinely different (narrower, shaded) view."""
-        views = {}
-        for name in names:
-            width = {"three_quarter": 150, "side": 110, "high_angle": 170}[name]
-            view = Image.new("RGBA", (width + 40, 260), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(view)
-            draw.rounded_rectangle((20, 10, 20 + width, 250), radius=14, fill=(95, 95, 95, 255))
-            draw.rectangle((20, 10, 20 + width // 3, 250), fill=(60, 60, 60, 255))
-            views[name] = (view, {"engine": "test", "view": name})
-        self.renderer_calls.append(list(names))
-        return views, {}, "test", {}
-
-    def test_white_produces_four_labelled_images_without_provider(self):
-        from backend.services import view_renderer_client as vr
-        self.renderer_calls = []
-        files = [("files", ("product.jpg", self.photo, "image/jpeg"))]
-        images = []
-        modes = ["photo-front", "view-three-quarter", "view-side", "view-high-angle"]
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}), \
-                patch.object(vr, "render_views", side_effect=self.fake_renderer):
-            for variation, mode in enumerate(modes, 1):
-                with self.subTest(mode=mode):
-                    result = self.client.post("/api/studio/white", data={"variation": variation}, files=files)
-                    self.assertEqual(result.status_code, 200)
-                    self.assertEqual(result.headers["X-DeMaison-White-Mode"], mode)
-                    self.assertEqual(result.headers["X-DeMaison-History"], "saved")
-                    self.assertEqual(self.record.call_args.kwargs["provider_calls"], [])
-                    images.append(result.content)
-        self.assertEqual(len(set(images)), 4)
+    def test_white_four_camera_views_use_gemini_and_are_archived(self):
+        views = ("Front view", "Three-quarter view", "Side view", "High-angle view")
+        modes = ("gemini-front", "gemini-three-quarter", "gemini-side", "gemini-high-angle")
+        for variation, (view, mode) in enumerate(zip(views, modes), 1):
+            with self.subTest(mode=mode):
+                self.replies = [self.output, {"identity": "pass", "view": "pass", "finish": "pass"}]
+                result = self.submit("white", variation=variation)
+                self.assertEqual(result.status_code, 200, result.text[:200] if not result.is_success else "")
+                self.assertEqual(result.headers["X-DeMaison-White-Mode"], mode)
+                self.assertEqual(result.headers["X-DeMaison-History"], "saved")
+                generate, review = self.model_calls[-2:]
+                self.assertEqual(generate["model"], gemini_client.DEFAULT_WHITE_IMAGE_MODEL)
+                self.assertEqual(generate["config"].image_config.image_size, "2K")
+                self.assertIn(view.upper(), generate["contents"][0].parts[-1].text)
+                self.assertIn("Correct camera roll", generate["contents"][0].parts[-1].text)
+                self.assertEqual(review["model"], gemini_client.analysis_model())
+                self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 2)
         self.assertEqual(self.store.call_count, 4)
-        self.assertEqual(self.renderer_calls, [["three_quarter"], ["side"], ["high_angle"]])
-        self.connect.assert_not_called()
 
-    def test_second_uploaded_photo_keeps_its_actual_view(self):
-        files = [("files", ("primary.jpg", self.photo, "image/jpeg")),
-                 ("files", ("alternate.jpg", self.output, "image/jpeg"))]
-        second = self.client.post("/api/studio/white", data={"variation": 2}, files=files)
-        self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.headers["X-DeMaison-White-Mode"], "photo-second")
-        with Image.open(BytesIO(second.content)) as im:
-            r, g, b = im.getpixel((im.width // 2, im.height // 2))
-        self.assertGreater(r, g)
-        self.assertGreater(g, b)
-        self.connect.assert_not_called()
+    def test_white_retries_a_duplicate_and_review_compares_camera_views(self):
+        previous = product_photo("sienna", (86, 116, 320, 264))
+        replacement = product_photo("sienna", (118, 76, 267, 340))
+        self.replies = [previous, replacement, {"identity": "pass", "view": "pass", "finish": "pass", "distinct": "pass"}]
+        files = [("files", ("product.jpg", self.photo, "image/jpeg")),
+                 ("white_comparisons", ("prior.jpg", previous, "image/jpeg"))]
+        with patch.dict(os.environ, {"DEMAISON_QA_RETRY": "1"}):
+            result = self.client.post("/api/studio/generate", data={"category": "white", "variation": 2}, files=files)
+        self.assertEqual(result.status_code, 200, result.text[:200] if not result.is_success else "")
+        self.assertEqual(len(self.model_calls), 3)
+        parts = self.model_calls[-1]["contents"][0].parts
+        self.assertIn("prior White outputs", parts[-1].text)
+        self.assertEqual(len(self.record.call_args.kwargs["provider_calls"]), 3)
+        self.store.assert_called_once()
 
-    def test_legacy_white_routes_never_call_the_provider(self):
-        studio = self.submit("white", variation=1)
-        legacy = self.client.post("/api/maison/generate", data={"category": "white", "variation": 1},
-                                  files={"file": ("product.jpg", self.photo, "image/jpeg")})
-        self.assertEqual(studio.headers["X-DeMaison-White-Mode"], "photo-front")
-        self.assertEqual(legacy.headers["X-DeMaison-White-Mode"], "photo-front")
-        # Without a configured renderer a new camera view is refused with one clear sentence, never Gemini.
-        with patch.dict(os.environ, {"DEMAISON_VIEW_RENDERER_URL": ""}):
-            angle = self.submit("white", variation=3, regeneration="true")
-        self.assertEqual(angle.status_code, 422)
-        self.assertTrue(client_messages.is_client_safe(angle.json()["detail"]["message"]))
-        self.assertFalse(self.record.call_args.args[3])
+    def test_legacy_white_routes_use_gemini(self):
+        for path in ("/api/studio/white", "/api/maison/generate", "/api/generate/white", "/api/white-test"):
+            with self.subTest(path=path):
+                self.replies = [self.output, {"identity": "pass", "view": "pass", "finish": "pass"}]
+                field = "files" if path == "/api/studio/white" else "file"
+                result = self.client.post(path, data={"category": "white"},
+                                          files={field: ("product.jpg", self.photo, "image/jpeg")})
+                self.assertEqual(result.headers.get("X-DeMaison-White-Mode"), "gemini-front")
+                self.assertEqual(result.headers.get("X-DeMaison-History"), "saved")
+
+    def test_white_requires_provider_and_leaves_no_history_when_unavailable(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
+            response = self.submit("white", variation=2)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"detail": client_messages.GENERATION_FAILED})
         self.connect.assert_not_called()
+        self.store.assert_not_called()
+
+    def test_white_uses_a_readable_second_reference(self):
+        self.replies = [self.output, {"identity": "pass", "view": "pass", "finish": "pass"}]
+        files = [("files", ("broken.jpg", b"not an image", "image/jpeg")),
+                 ("files", ("complete.jpg", self.photo, "image/jpeg"))]
+        result = self.client.post("/api/studio/generate", data={"category": "white"}, files=files)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(len(self.model_calls[0]["contents"][0].parts), 2)
 
     def test_overlapping_set_is_found_by_analysis_when_local_count_sees_one_shape(self):
         """DEMAISON_CLOSEUP_AUTOSET_V6: no manual switch; Gemini decides single vs set and still makes the image."""
@@ -329,11 +328,11 @@ class CatalogQualityTests(unittest.TestCase):
         self.assert_rejected(self.submit("closeup", source=wide, set_count="2"))
         self.assertEqual(len(self.model_calls), 1)
 
-    def test_original_white_and_dimension_do_not_contact_provider(self):
+    def test_single_and_multi_dimension_do_not_contact_provider(self):
         icon = product_photo("dimgray", set_photo=True)
         items = json.dumps([{"name": "Item A", "length": "20", "width": "8"},
                             {"name": "Item B", "length": "16", "width": "5"}])
-        for category, data in (("white", {}), ("dimension", {"width": "32"}),
+        for category, data in (("dimension", {"width": "32"}),
                                ("dimension", {"source": icon, "items_json": items})):
             with self.subTest(category=category, data=list(data)):
                 result = self.submit(category, **data)

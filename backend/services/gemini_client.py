@@ -5,6 +5,7 @@ from email.utils import parsedate_to_datetime
 from time import sleep, time
 
 DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image"
+DEFAULT_WHITE_IMAGE_MODEL = "gemini-3.1-flash-image"
 DEFAULT_ANALYSIS_MODEL = "gemini-3.5-flash-lite"
 MAX_RETRY_DELAY = 15
 log = logging.getLogger(__name__)
@@ -18,8 +19,17 @@ def configured_key():
     return os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()
 
 
-def image_model():
+def image_model(category=None):
+    if category == "white":
+        return os.getenv("GEMINI_WHITE_IMAGE_MODEL", "").strip() or DEFAULT_WHITE_IMAGE_MODEL
     return os.getenv("GEMINI_IMAGE_MODEL", "").strip() or DEFAULT_IMAGE_MODEL
+
+
+def white_image_size(model):
+    size = os.getenv("DEMAISON_WHITE_IMAGE_SIZE", "2K").strip().upper()
+    if model.removeprefix("models/") == DEFAULT_WHITE_IMAGE_MODEL:
+        return size if size in ("1K", "2K", "4K") else "2K"
+    return ""
 
 
 def analysis_model():

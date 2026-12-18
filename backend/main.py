@@ -1,11 +1,8 @@
 from contextlib import closing
 from io import BytesIO
 from urllib.parse import quote
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from PIL import Image, UnidentifiedImageError
-from backend.services.white_background import process_white
 
 app = FastAPI(title="Maison Studio API", version="1.1.0")
 from backend.auth import router as auth_router, protect_api, allowed_origins
@@ -46,91 +43,22 @@ def memory_status():
             "low_memory_mode": memory_guard.low_memory_mode(),
             "heavy_segmentation_model_loaded": memory_guard.rembg_loaded()}
 
-@app.post("/api/generate/white")
-def generate_white(file: UploadFile = File(...)):
-    if file.content_type and not file.content_type.startswith("image/"):
-        raise HTTPException(400, "Please upload an image file")
-    try:
-        content = file.file.read(20 * 1024 * 1024 + 1)
-        if len(content) > 20 * 1024 * 1024:
-            raise HTTPException(413, "Image exceeds 20 MB limit")
-        with Image.open(BytesIO(content)) as source:
-            if source.width * source.height > 50_000_000:
-                raise HTTPException(413, "Image dimensions too large")
-            from backend.services import memory_guard
-            with memory_guard.heavy_section("white-endpoint"):
-                result = process_white(source)
-        output = BytesIO()
-        result.save(output, format="JPEG", quality=95, subsampling=0)
-        output.seek(0)
-        return StreamingResponse(output, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
-    except HTTPException:
-        raise
-    except (UnidentifiedImageError, OSError):
-        raise HTTPException(400, "Invalid or unreadable image")
-    except ValueError:
-        raise HTTPException(422, "This photo could not be prepared. Please try a clear product photo on a plain light background.")
-    except Exception as exc:
-        print(f"[Maison] White background error: {exc}", flush=True)
-        raise HTTPException(500, cm.GENERATION_FAILED)
-
-
-# Maison Studio: local CPU white-background generation
-from io import BytesIO
-from fastapi import UploadFile, File, HTTPException
-from fastapi.responses import Response
-from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
-def _generate_white_image(data: bytes) -> bytes:
-    from backend.services.white_background import process_white
 
-    from backend.services import memory_guard
-    with Image.open(BytesIO(data)) as source:
-        source = ImageOps.exif_transpose(source)
-        with memory_guard.heavy_section("white-test"):
-            result = process_white(source)
-
-    output = BytesIO()
-    result.convert("RGB").save(
-        output,
-        format="JPEG",
-        quality=95,
-        subsampling=0
-    )
-    return output.getvalue()
-
+@app.post("/api/generate/white")
 @app.post("/api/white-test")
-async def white_test(file: UploadFile = File(...)):
-    try:
-        data = await file.read()
+async def generate_white(file: UploadFile = File(...)):
+    from backend.services.studio_generator import generate
+    return await generate([file], "white")
 
-        if not data:
-            raise ValueError("Empty image uploaded")
 
-        if len(data) > 25 * 1024 * 1024:
-            raise ValueError("Image exceeds 25 MB limit")
-
-        result = await run_in_threadpool(
-            _generate_white_image, data
-        )
-
-        return Response(
-            content=result,
-            media_type="image/jpeg",
-            headers={"Cache-Control": "no-store"}
-        )
-
-    except Exception as exc:
-        raise HTTPException(
-            status_code=422,
-            detail="This photo could not be prepared. Please try a clear product photo on a plain light background."
-        )
 import logging
 import threading
 from io import BytesIO
 from pathlib import Path
 from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
 
 from dotenv import load_dotenv
 from fastapi import File, Form, UploadFile, HTTPException
@@ -285,9 +213,9 @@ async def maison_generate(
 ):
     if category not in MAISON_CATEGORIES:
         raise HTTPException(400, "Unsupported image category")
-    if category == "white":
-        from backend.services.studio_generator import generate_local_white
-        return await generate_local_white([file], sku, variation, False)
+    if category in ("white", "closeup"):
+        from backend.services.studio_generator import generate
+        return await generate([file], category, sku=sku, variation=variation, note=note)
     if category == "dimension":
         from backend.services.studio_generator import _local_dimension_response, single_dim
         try:
@@ -421,6 +349,18 @@ app.include_router(studio_router)
 
 # DE MAISON DECOR: date-wise per-image usage report (no provider credentials exposed).
 from fastapi import Query
+from pydantic import BaseModel, Field
+
+
+class CreditCheckpoint(BaseModel):
+    starting_balance_inr: Decimal = Field(ge=0, le=1_000_000_000, decimal_places=2)
+    usd_inr: Decimal = Field(gt=0, le=1000, decimal_places=4)
+
+
+@app.put("/api/maison/credits")
+def set_credit_checkpoint(body: CreditCheckpoint):
+    settings = image_usage.save_credit_checkpoint(body.starting_balance_inr, body.usd_inr)
+    return image_usage.balance_estimate(settings)
 
 
 @app.get("/api/maison/report")
@@ -434,24 +374,36 @@ def maison_report_v2(date: str = Query(default=""), days: int = Query(default=7,
     except (ValueError, OverflowError):
         raise HTTPException(400, "Use a valid YYYY-MM-DD date") from None
 
+    settings = image_usage.credits_settings()
+    rate = image_usage.fx_rate(settings)
     records = []
+    products = {}
     for row in image_usage.rows_between(start_utc, end_utc):
         try:
             local = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).astimezone(tz)
         except (ValueError, TypeError):
             continue
-        estimate = image_usage.estimate_usd(row)
+        estimate, partial = image_usage.cost_usd(row)
+        cost = estimate * rate
+        sku = row.get("sku") or "Product"
+        product = products.setdefault(sku, {"sku": sku, "images": 0, "requests": 0,
+                                            "unpriced_requests": 0, "cost": Decimal(0)})
+        product["images"] += int(bool(row["success"]))
+        product["requests"] += 1
+        product["unpriced_requests"] += int(partial)
+        product["cost"] += cost
         provider_calls = row.get("provider_calls")
         records.append({
             "id": str(row["_id"]), "created_at": row["created_at"], "date": local.date().isoformat(),
-            "time": local.strftime("%I:%M %p"), "sku": row["sku"], "category": row["category"],
+            "time": local.strftime("%I:%M %p"), "sku": sku, "category": row["category"],
             "model": row["model"], "success": bool(row["success"]), "input_tokens": row.get("input_tokens"),
             "output_tokens": row.get("output_tokens"), "variation": row.get("variation") or 1,
             "regeneration": bool(row.get("regeneration")),
             "provider_requests": len(provider_calls) if provider_calls is not None else None,
-            "cost_inr": None, "estimated_cost_usd": estimate,
+            "cost_inr": None if partial and not cost else image_usage.amount_inr(cost),
+            "estimated_cost_usd": None if partial and not estimate else round(float(estimate), 6),
             "cost_status": "Local processing" if row["model"].startswith("local-") else (
-                "Estimated from usage and standard pricing" if estimate is not None else "Estimate unavailable"
+                "Partial estimate" if partial and estimate else "Estimate unavailable" if partial else "Estimated"
             ),
         })
     total = len(records)
@@ -462,6 +414,11 @@ def maison_report_v2(date: str = Query(default=""), days: int = Query(default=7,
         "regenerations": retries, "regeneration_rate": round(retries / total * 100, 1) if total else 0,
         "input_tokens": sum(row["input_tokens"] or 0 for row in records),
         "output_tokens": sum(row["output_tokens"] or 0 for row in records),
+        "credits": image_usage.balance_estimate(settings),
+        "skus": [{"sku": product["sku"], "images": product["images"], "requests": product["requests"],
+                  "unpriced_requests": product["unpriced_requests"],
+                  "estimated_cost_inr": image_usage.amount_inr(product["cost"])}
+                 for product in products.values()],
         "verified_balance_inr": None, "records": records,
     }
 
