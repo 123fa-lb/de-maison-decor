@@ -1,3 +1,26 @@
+# Known limitations (V6 additions; the V5 notes below still apply)
+
+## White Background V6
+
+- **New camera views work for turned (rotationally symmetric) products on the CPU engine.** Lamps, vases, candle holders, bottles, bowls and jars are covered. For other shapes, images 2–4 come from the client's real photos:
+  - a clock with feet, a platter, or a cutlery set gets image 1 from the real photo;
+  - a second photo from another side becomes image 2;
+  - for the remaining angles, the client is asked for another photo.
+  Making views of such products needs a GPU engine (Hunyuan3D-2.1 or SF3D). Their adapters are included but **were not run** (no GPU, gated weights). Test them before enabling them.
+- **High-angle views are often declined** for products photographed at eye level (lamp: 10% of the top would be guessed). The client is asked for a photo from above. The output is never invented.
+- **Small artefacts can remain** on generated views of turned products, typically faint arcs on a glossy base top or a soft seam where photographed texture meets continued pattern. Review the generated angles before publishing.
+- **The phone-photo tests used a synthetic photo**: the real lamp photo composited onto a cluttered scene, tilted 6.5° with keystone perspective, uneven light and dust specks. The method was confirmed on it; a real phone photo was not available.
+- **Google AI-image metadata.** Google asks for IPTC `DigitalSourceType` on generative-AI images. The lathe views are geometric re-projections of the real photo. If you enable a learned GPU engine, add `trainedAlgorithmicMedia` metadata for those views; this is not implemented.
+- **Renderer availability.** The extra angles exist only while your renderer PC and its tunnel are online. If either is off, the client sees *"Extra angles are temporarily unavailable…"*, and real-photo images still work.
+- **Speed.** About 20–40 s per generated view on a typical PC CPU. The renderer serves one job at a time, so a bulk job of many SKUs runs sequentially.
+- **Amazon rules** are cited from secondary sources, because Seller Central requires a login. Please confirm them in your account.
+
+## Close-up
+
+- Set detection uses the existing Gemini analysis. Its real accuracy on overlapping pieces was tested **only with a mocked Gemini**: the prompt and routing were checked, not the model's answer. Try it on 2–3 real sets after deploying (paid calls).
+
+---
+
 # Known limitations and pending real-world tests (V5)
 
 ## What has been verified, and how

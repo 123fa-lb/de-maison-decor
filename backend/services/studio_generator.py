@@ -142,7 +142,6 @@ from backend.services import gemini_client
 from backend.usage import record as maison_record
 from backend.services import product_identity
 from backend.services import closeup_multi
-from backend.services import white_views
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 router = APIRouter(prefix="/api/studio", tags=["Maison Studio"])
@@ -1106,36 +1105,47 @@ def _run_heavy(tag, fn, *args, **kwargs):
 # DEMAISON_DIMENSION_LOCAL_V4_END
 
 
-async def _white_local_response(upload, sku, variation, regeneration, mode="local-original"):
+async def _read_upload(upload):
     data = await upload.read(20 * 1024 * 1024 + 1)
     if not data or len(data) > 20 * 1024 * 1024:
         raise HTTPException(422, "Reference image is missing or exceeds 20 MB.")
-
-    try:
-        content, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", white_views.local_white, data, mode=mode)
-    except (OSError, ValueError):
-        raise HTTPException(422, "This reference photo could not be opened.") from None
-    print(f"[MAISON STUDIO] {sku}/white #{variation}: {report}", flush=True)
-
-    await asyncio.to_thread(maison_record, sku, "white", mode, bool(content),
-                            variation=variation, regeneration=regeneration, provider_calls=[])
-    if not content:
-        raise HTTPException(422, cm.PLAIN_BACKGROUND)
-    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""),
-               "X-DeMaison-Category": "white", "X-DeMaison-White-Mode": mode}
-    headers.update(cm.headers(*cm.status("ready")))
-    return Response(content=content, media_type="image/jpeg", headers=headers)
+    return data
 
 
 @router.post("/white")
 async def generate_local_white(files: list[UploadFile] = File(...), sku: str = Form("Product"),
                                variation: int = Form(1), regeneration: bool = Form(False)):
+    """DEMAISON_WHITE_HYBRID_V6: White Background without any Gemini call (see services/white_pipeline.py).
+
+    Light local processing here; new camera views come from the self-hosted renderer. Failures return ONE
+    client-facing sentence in detail.message (HTTP 422) and are not archived in Generated Images.
+    """
+    from backend.services import white_pipeline as wp
     if not files or len(files) > 6:
         raise HTTPException(422, "Provide 1 to 6 reference images")
-    if not 1 <= variation <= white_views.WHITE_VIEW_LIMIT:
+    if not 1 <= variation <= wp.WHITE_VIEW_LIMIT:
         raise HTTPException(422, "White variation must be between 1 and 4")
-    index, mode = white_views.source_view(variation, len(files) > 1)
-    return await _white_local_response(files[index], sku, variation, regeneration, mode)
+    datas = [await _read_upload(f) for f in files[:2]]
+    try:
+        content, mode, state, report = await asyncio.to_thread(_run_heavy, f"{sku}/white", wp.make_view,
+                                                                datas, variation)
+        ok, reason = True, ""
+    except wp.WhiteFailure as exc:
+        content, mode, state, report, ok, reason = None, "", "failed", {}, False, exc.reason
+        client_message = exc.message
+    except (OSError, ValueError) as exc:
+        content, mode, state, report, ok, reason = None, "", "failed", {}, False, type(exc).__name__
+        client_message = wp.MSG_UNREADABLE
+    print(f"[MAISON STUDIO] {sku}/white #{variation}: ok={ok} mode={mode} {reason} {report if ok else ''}",
+          flush=True)
+    await asyncio.to_thread(maison_record, sku, "white", "local-" + (mode or "white"), ok,
+                            variation=variation, regeneration=regeneration, provider_calls=[])
+    if not ok:
+        raise HTTPException(422, detail={"code": "white_unavailable", "message": client_message})
+    headers = {"Cache-Control": "no-store", "X-DeMaison-SKU": quote(str(sku)[:180], safe=""),
+               "X-DeMaison-Category": "white", "X-DeMaison-White-Mode": mode}
+    headers.update(cm.headers(*cm.status(state)))
+    return Response(content=content, media_type="image/jpeg", headers=headers)
 
 
 def _review_state(category, multi_verdict, single_dim_status, infographic_check, product_set, qa_header,
@@ -1742,14 +1752,15 @@ Generate ONE clean dimension image using Gemini.
         # DEMAISON_DIMENSION_ARROWS_V2_END
 
         if category == "closeup":
+            # DEMAISON_CLOSEUP_AUTOSET_V6: no manual multi-product switch. A set proven locally (separate pieces
+            # or the seller's item list) is a set. Otherwise Gemini's analysis decides single vs set, because
+            # overlapping pieces merge into one shape locally and look like a single product.
             closeup_is_multi = closeup_multi.is_multi(product_set, seller_names, set_count)
-            closeup_scope_unknown = not closeup_is_multi and (product_set is None or not product_set.confident)
+            closeup_scope_unknown = not closeup_is_multi
             if closeup_is_multi:
                 prompt = closeup_multi.build_multi_closeup_prompt(note, product_set, seller_names, len(files))
-            elif closeup_scope_unknown:
-                prompt = closeup_multi.build_auto_closeup_prompt(note, len(files))
             else:
-                prompt = build_closeup_prompt(note)
+                prompt = closeup_multi.build_auto_closeup_prompt(note, len(files))
 
         # DEMAISON_SINGLE_DIMENSION_V1: ONE authoritative single-product dimension prompt. It REPLACES the
         # stacked historical blocks above, which contradicted each other ("the server will add arrows" vs
