@@ -52,7 +52,9 @@ Reply with ONLY one JSON object, no markdown, in exactly this form:
 
 SET_CHECK_PROMPT = """The uploaded photographs show a single product or a set sold together. Multiple photos may show
 different views of the same items. First look for independent products visible together, including distinct items that
-are partly cropped by the frame. Ignore reflections, attached parts, packaging and demonstration props.
+are partly cropped by the frame, that touch, overlap or lie partly on top of one another (for example spoons stacked in a
+fan, or bowls nested together). Count every separately made piece, even when only its head, rim or handle is visible.
+Ignore reflections, attached parts, packaging and demonstration props.
 
 If multiple distinct products are clearly visible as a set, reply with only a JSON object:
 {"product_scope":"set","visible_items":2,"feature_description":"visible details across the pieces","image_index":0,"box_2d":[0,0,0,0]}

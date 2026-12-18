@@ -9,6 +9,10 @@ GROUP_FRAMING = (
     "Use the arrangement that suits the actual objects and keeps the selected details visible. Keep relative scale "
     "and include a recognizable portion of each piece in sets of two to four. Let the remaining bodies continue "
     "out of frame. A fully visible set surrounded by empty space is a catalogue view."
+    " Reference style for sets: several recognisable pieces together in tight, intentional framing, for example "
+    "three or four serving spoons laid in parallel diagonals with their bowls overlapping slightly and their "
+    "patterned handles running out of the frame, on a clean light studio backdrop, so the material and the "
+    "design details (twisted or hammered handles, finials, rims) are easy to inspect."
 )
 
 

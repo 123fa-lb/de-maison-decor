@@ -80,11 +80,7 @@ responses, and links to AI Studio for the actual prepaid balance.
 
 ### White angles and Dimension
 
-The full set uses one photo per SKU. Supplied White angles are cleaned
-locally. Gemini generates the missing camera angles, and the backend
-fits those images on a white square canvas. Gemini also generates
-Lifestyle, Infographic and Close-up. Both Dimension modes use the local
-renderer and entered measurements.
+White Background uses supplied photos and a self-hosted renderer for supported new camera angles. Follow [SETUP_V6.md](SETUP_V6.md) to connect it. Gemini generates Lifestyle, Infographic and Close-up. Both Dimension modes use the local renderer and entered measurements.
 
 
 ### Close-ups of product sets

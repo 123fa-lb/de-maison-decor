@@ -1,5 +1,56 @@
 # CHANGELOG — De Maison Decor
 
+## V6: White Background hybrid with zero Gemini, and automatic set close-ups (2026-12-18)
+
+Base commit: `eabb4255117051b98725f7edc535b1fc0992bd70`. Nothing was pushed or deployed. No credentials were changed.
+
+### White Background: no Gemini call at all
+- New `backend/services/white_pipeline.py` replaces the White route (`POST /api/studio/white`, also used by the legacy `/api/maison/generate` White path). It handles:
+  - the cut-out;
+  - cut-off detection, preferring a complete second photo;
+  - debris removal (cables, table edges);
+  - tilt levelling;
+  - uneven-light correction (dominant material only);
+  - speck and scratch clean-up;
+  - 85% fill on a pure-white 2000 px canvas.
+- Images 1–2 are the real uploaded viewpoints. A second photo counts only if it shows a different side: it must not be the same picture, mirrored or rotated.
+- Images 3–4 (or 2–4) are camera views (three-quarter, side, high angle) from the **new self-hosted renderer** (`renderer/`), which runs on your PC or GPU server, never on Render:
+  - the default `lathe` engine rebuilds turned products (lamps, vases, candle holders) from the real photo texture, on CPU;
+  - optional adapters for Hunyuan3D-2.1 and SF3D exist for GPU servers (licence notes in `renderer/README.md`; not run by the developer).
+- Every generated view is checked:
+  - it must not be the same picture as a real photo (identity, mirror or 90/180/270° rotation, after scale normalisation);
+  - it must not touch the frame;
+  - at most 8% of its visible surface may be guessed;
+  - the front re-projection must match the photo.
+- One client sentence for each failure:
+  - cut off;
+  - unreadable;
+  - an angle that needs another photo (named per view);
+  - extra angles temporarily unavailable.
+  The sentence is shown in the failed-jobs list. Failures are not archived.
+- `provider_calls=[]` and model `local-<mode>` are recorded for every White request.
+- Removed `backend/services/white_views.py`, the old zoom/crop "views", which do not count as camera views.
+- Frontend: White requests may take up to 240 s, failure messages come from the server, and new view labels were added.
+
+### Close-up (still Gemini)
+- Automatic set detection with no manual switch. When the local count is not certain, the Gemini analysis always runs the set check. That check now covers pieces that touch, overlap or lie on top of one another.
+- The set composition follows the cutlery references:
+  - tight parallel diagonals;
+  - handles running out of frame;
+  - light backdrop;
+  - the real finish (bronze, silver, wood).
+
+### Unchanged
+- Dimension (both modes, local).
+- Lifestyle and Infographic (Gemini).
+- Auth, usage records, the 30-day Generated Images history (GridFS).
+
+### New docs
+- `SETUP_V6.md`
+- `renderer/README.md`
+- `docs/WHITE_BACKGROUND_V6.md` (marketplace research with sources)
+- the V6 sections of `TEST_RESULTS.md` and `KNOWN_LIMITATIONS.md`
+
 ## V5: final production quality and memory optimisation (2026-11-28)
 
 Base: your V4.3 project. It was compared file by file with the V4 implementation; the backup folders inside the ZIP were ignored.

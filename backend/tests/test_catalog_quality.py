@@ -82,11 +82,28 @@ class CatalogQualityTests(unittest.TestCase):
         self.assertFalse(self.record.call_args.args[3])
         self.store.assert_not_called()
 
+    # DEMAISON_WHITE_HYBRID_V6: White Background = real photo views + self-hosted camera views, never Gemini.
+    def fake_renderer(self, rgba, names):
+        """Stands in for the self-hosted renderer: a genuinely different (narrower, shaded) view."""
+        views = {}
+        for name in names:
+            width = {"three_quarter": 150, "side": 110, "high_angle": 170}[name]
+            view = Image.new("RGBA", (width + 40, 260), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(view)
+            draw.rounded_rectangle((20, 10, 20 + width, 250), radius=14, fill=(95, 95, 95, 255))
+            draw.rectangle((20, 10, 20 + width // 3, 250), fill=(60, 60, 60, 255))
+            views[name] = (view, {"engine": "test", "view": name})
+        self.renderer_calls.append(list(names))
+        return views, {}, "test", {}
+
     def test_white_produces_four_labelled_images_without_provider(self):
+        from backend.services import view_renderer_client as vr
+        self.renderer_calls = []
         files = [("files", ("product.jpg", self.photo, "image/jpeg"))]
         images = []
-        modes = ["local-original", "local-tight", "local-detail-a", "local-detail-b"]
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
+        modes = ["photo-front", "view-three-quarter", "view-side", "view-high-angle"]
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}), \
+                patch.object(vr, "render_views", side_effect=self.fake_renderer):
             for variation, mode in enumerate(modes, 1):
                 with self.subTest(mode=mode):
                     result = self.client.post("/api/studio/white", data={"variation": variation}, files=files)
@@ -97,6 +114,7 @@ class CatalogQualityTests(unittest.TestCase):
                     images.append(result.content)
         self.assertEqual(len(set(images)), 4)
         self.assertEqual(self.store.call_count, 4)
+        self.assertEqual(self.renderer_calls, [["three_quarter"], ["side"], ["high_angle"]])
         self.connect.assert_not_called()
 
     def test_second_uploaded_photo_keeps_its_actual_view(self):
@@ -104,7 +122,7 @@ class CatalogQualityTests(unittest.TestCase):
                  ("files", ("alternate.jpg", self.output, "image/jpeg"))]
         second = self.client.post("/api/studio/white", data={"variation": 2}, files=files)
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.headers["X-DeMaison-White-Mode"], "local-alternate")
+        self.assertEqual(second.headers["X-DeMaison-White-Mode"], "photo-second")
         with Image.open(BytesIO(second.content)) as im:
             r, g, b = im.getpixel((im.width // 2, im.height // 2))
         self.assertGreater(r, g)
@@ -112,12 +130,45 @@ class CatalogQualityTests(unittest.TestCase):
         self.connect.assert_not_called()
 
     def test_legacy_white_routes_never_call_the_provider(self):
-        studio = self.submit("white", variation=3, angle_source="generated")
-        legacy = self.client.post("/api/maison/generate", data={"category": "white", "variation": 4},
+        studio = self.submit("white", variation=1)
+        legacy = self.client.post("/api/maison/generate", data={"category": "white", "variation": 1},
                                   files={"file": ("product.jpg", self.photo, "image/jpeg")})
-        self.assertEqual(studio.headers["X-DeMaison-White-Mode"], "local-detail-a")
-        self.assertEqual(legacy.headers["X-DeMaison-White-Mode"], "local-detail-b")
+        self.assertEqual(studio.headers["X-DeMaison-White-Mode"], "photo-front")
+        self.assertEqual(legacy.headers["X-DeMaison-White-Mode"], "photo-front")
+        # Without a configured renderer a new camera view is refused with one clear sentence, never Gemini.
+        with patch.dict(os.environ, {"DEMAISON_VIEW_RENDERER_URL": ""}):
+            angle = self.submit("white", variation=3, regeneration="true")
+        self.assertEqual(angle.status_code, 422)
+        self.assertTrue(client_messages.is_client_safe(angle.json()["detail"]["message"]))
+        self.assertFalse(self.record.call_args.args[3])
         self.connect.assert_not_called()
+
+    def test_overlapping_set_is_found_by_analysis_when_local_count_sees_one_shape(self):
+        """DEMAISON_CLOSEUP_AUTOSET_V6: no manual switch; Gemini decides single vs set and still makes the image."""
+        from backend.services import closeup_multi
+        single = SimpleNamespace(count=1, confident=True, is_set=False, cropped_set=False, seller_count=0,
+                                 reason="one merged shape")
+        self.replies = [
+            {"product_scope": "set", "visible_items": 3, "feature_description": "twisted bronze handles"},
+            self.output,
+            CLOSEUP_PASS,
+        ]
+        with patch.dict(os.environ, {"DEMAISON_CLOSEUP_ANALYSIS": "1"}), \
+                patch.object(closeup_multi, "count_reference_products", return_value=single):
+            result = self.submit("closeup")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(len(self.model_calls), 3)
+        self.assertIn("overlap", self.model_calls[0]["contents"][0].parts[-1].text)
+        image_prompt = self.model_calls[1]["contents"][0].parts[-1].text
+        self.assertIn("SET of real products", image_prompt)
+        self.assertIn("twisted bronze handles", image_prompt)
+        self.connect.assert_called()
+
+    def test_single_product_closeup_without_set_evidence_lets_gemini_decide(self):
+        self.replies = [self.output, CLOSEUP_PASS]
+        result = self.submit("closeup")
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("If the photos show a set", self.model_calls[0]["contents"][0].parts[-1].text)
 
     def test_multi_closeup_uses_group_crop_and_rejects_catalog_framing(self):
         self.replies = [
@@ -341,7 +392,7 @@ class PhotoFinishingTests(unittest.TestCase):
 
     def test_history_keeps_white_variant_and_expires_after_thirty_days(self):
         with patch.object(image_history, "database"), patch.object(image_history, "GridFSBucket") as gridfs:
-            image_history._store(b"image", "sku", "white", "local-detail-a")
+            image_history._store(b"image", "sku", "white", "view-side")
         metadata = gridfs.return_value.upload_from_stream.call_args.kwargs["metadata"]
-        self.assertEqual(metadata["white_mode"], "local-detail-a")
+        self.assertEqual(metadata["white_mode"], "view-side")
         self.assertEqual((metadata["expires_at"] - metadata["created_at"]).total_seconds(), 30 * 24 * 60 * 60)

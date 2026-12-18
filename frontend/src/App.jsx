@@ -92,7 +92,7 @@ function groupedProducts(entries, type) {
 // DEMAISON_TIMEOUT_V5: every request has a time limit and a professional message (no technical details).
 const authFetch = async (url, options = {}) => {
   const controller = new AbortController();
-  const limit = url.includes('/studio/generate') ? 240000 : 90000;
+  const limit = url.includes('/studio/generate') || url.includes('/studio/white') ? 240000 : 90000;
   const timer = setTimeout(() => controller.abort(), limit);
   let response;
   try {
@@ -303,6 +303,11 @@ function StudioApp({ onLogout }) {
     const endpoint = type === 'white' ? 'white' : 'generate';
     const r = await authFetch(`${API}/api/studio/${endpoint}`, { method: 'POST', body: form });
     if (!r.ok || !r.headers.get('Content-Type')?.startsWith('image/')) {
+      // DEMAISON_WHITE_HYBRID_V6: White Background explains what photo is needed in one clear sentence.
+      if (type === 'white') {
+        const d = await r.json().catch(() => ({}));
+        if (d && d.detail && typeof d.detail.message === 'string') throw new Error(`SKU ${p.sku}: ${d.detail.message}`);
+      }
       throw new Error(IMAGE_GENERATION_FAILED);
     }
     const out = await r.blob();
@@ -376,7 +381,7 @@ function StudioApp({ onLogout }) {
             setResults([...made]);
             window.dispatchEvent(new Event('maison-history-updated'));
           } catch (err) {
-            failures.push({ id: crypto.randomUUID(), productId: p.id, sku: p.sku, category, number });
+            failures.push({ id: crypto.randomUUID(), productId: p.id, sku: p.sku, category, number, message: key === 'white' ? err.message : '' });
             setFailedJobs([...failures]);
             if (err.sessionExpired) return;
           } finally {
@@ -403,8 +408,9 @@ function StudioApp({ onLogout }) {
       setResults(old => [...old, item]);
       setFailedJobs(old => old.filter(failed => failed.id !== job.id));
       window.dispatchEvent(new Event('maison-history-updated'));
-    } catch {
-      // Leave the failed image available for another retry.
+    } catch (err) {
+      // Leave the failed image available for another retry, with its latest explanation.
+      if (job.category.key === 'white') setFailedJobs(old => old.map(f => f.id === job.id ? { ...f, message: err.message } : f));
     } finally {
       setWorking(false);
     }
@@ -462,7 +468,7 @@ function StudioApp({ onLogout }) {
         {page === 'history' ? <GeneratedHistory /> : page === 'usage' ? <DeMaisonReport /> : <>
           <div className="stepbar"><span className={step >= 1 ? 'on' : ''}>01 Upload</span><ChevronRight size={15} /><span className={step >= 2 ? 'on' : ''}>02 Configure</span><ChevronRight size={15} /><span className={step >= 3 ? 'on' : ''}>03 Create</span><ChevronRight size={15} /><span className={step >= 4 ? 'on' : ''}>04 Download</span></div>
           {step === 1 && <div className="upload-layout">
-            <section className="panel"><div className="section-kicker">SINGLE PRODUCT</div><h2>One product</h2><p>Upload one or two photos for up to four White Background images, including detail crops.</p><button className="upload-single" disabled={uploading} onClick={() => imageRef.current?.click()}><ImagePlus size={27} /><span>Choose product photos</span><small>JPG, PNG or WEBP</small></button><input ref={imageRef} type="file" multiple hidden accept="image/jpeg,image/png,image/webp" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'single'); }} /></section>
+            <section className="panel"><div className="section-kicker">SINGLE PRODUCT</div><h2>One product</h2><p>Upload one or two photos for up to four White Background camera views of the whole product.</p><button className="upload-single" disabled={uploading} onClick={() => imageRef.current?.click()}><ImagePlus size={27} /><span>Choose product photos</span><small>JPG, PNG or WEBP</small></button><input ref={imageRef} type="file" multiple hidden accept="image/jpeg,image/png,image/webp" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'single'); }} /></section>
             <section className="panel batch-panel"><div className="section-kicker">MULTIPLE PRODUCTS</div><h2>Bulk product photos</h2><p>Upload a folder or ZIP with one or two product photos per SKU.</p>
               <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { e.preventDefault(); setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); const files = Array.from(e.dataTransfer.files); if (files.length === 1 && /\.zip$/i.test(files[0].name)) handleImport(files, 'zip'); else handleImport(files, 'drop', e.dataTransfer.items); }}><UploadCloud size={31} /><strong>Drop your photos, folder or ZIP</strong><small>Or choose one of the options below</small><div className="drop-actions"><button disabled={uploading} onClick={() => batchImagesRef.current?.click()}><ImagePlus size={16} /> Select photos</button><button disabled={uploading} onClick={() => folderRef.current?.click()}><FolderOpen size={16} /> Select folder</button><button disabled={uploading} onClick={() => zipRef.current?.click()}><FileArchive size={16} /> Select ZIP</button></div></div>
               <input ref={batchImagesRef} type="file" hidden multiple accept="image/jpeg,image/png,image/webp" onChange={e => { const files = [...e.target.files]; e.target.value = ''; handleImport(files, 'photos'); }} /><input ref={folderRef} type="file" hidden multiple webkitdirectory="" directory="" onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'folder'); }} /><input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={e => { const f = [...e.target.files]; e.target.value = ''; handleImport(f, 'zip'); }} />
@@ -539,9 +545,9 @@ function StudioApp({ onLogout }) {
             <div className="gallery">{results.filter(r => categoryFilter === 'all' || r.category === categoryFilter).map(r => <div className="image-card" key={r.id}><div className="image-box"><img src={r.url} alt={`${r.sku} - ${r.categoryTitle}`} /><span>{r.categoryTitle}</span></div><div className="image-details"><strong>{r.sku}</strong><small>Image {String(r.number).padStart(2, '0')}{r.whiteLabel && <span> · {r.whiteLabel}</span>}{r.design && <span style={{ color: '#c9b48f' }}> · {designLabel(r.design)}</span>}</small>{r.verification === 'failed' && <small style={{ color: '#e5484d', display: 'block', fontWeight: 600 }}>{IMAGE_GENERATION_FAILED}</small>}{r.warning && r.verification !== 'failed' && <small style={{ color: '#e0b25a', display: 'block' }}>{r.warning}</small>}<div><button className={`approve ${r.approved ? 'approved' : ''}`} disabled={r.verification === 'failed'} onClick={() => setResults(prev => prev.map(x => x.id === r.id ? { ...x, approved: !x.approved } : x))}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button><button disabled={working} title={r.category === 'infographic' ? 'Regenerate with a new design' : 'Regenerate image'} onClick={() => regenerate(r)}><RefreshCw size={15} /></button><button title="Download this image" onClick={() => downloadOne(r)}><Download size={15} /></button></div></div></div>)}</div>
             {failedJobs.length > 0 && <section className="panel" aria-label="Images to retry">
               <h3>Images to retry</h3>
-              <ErrorText value={IMAGE_GENERATION_FAILED} />
+              {failedJobs.some(job => !job.message) && <ErrorText value={IMAGE_GENERATION_FAILED} />}
               {failedJobs.map(job => <div key={job.id} className="bottom-actions">
-                <strong>{job.sku} · {job.category.title} #{job.number}</strong>
+                <strong>{job.sku} · {job.category.title} #{job.number}{job.message && <small style={{ display: 'block', fontWeight: 400, color: '#e0b25a' }}>{job.message.replace(`SKU ${job.sku}: `, '')}</small>}</strong>
                 <button className="secondary" disabled={working} onClick={() => retryFailed(job)}>Retry image</button>
               </div>)}
             </section>}
