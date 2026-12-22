@@ -58,3 +58,35 @@ h1,h2,p{margin-block:0}img{display:block}textarea{font:inherit}
 .history-month{margin-top:30px}.history-month>h2{font:normal 26px Georgia,serif;color:#e7cfc4;margin:0 0 6px;padding-bottom:10px;border-bottom:1px solid #2f3035}
 .history-day{margin-top:18px}.history-day>h3{display:flex;align-items:baseline;gap:10px;font-size:15px;font-weight:600;color:#dfdcd9;margin:0 0 12px}.history-day>h3 small{font-size:12px;font-weight:400;color:#8c8f99}
 .hint.found{display:block;color:#c2c3c8;margin:4px 0 10px}
+
+/* processing screen */
+.orbit{position:relative;width:132px;height:132px;display:grid;place-items:center;margin-bottom:4px}
+.orbit .ring{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,transparent 0 55%,#cd9a84 80%,#ece8e2 100%);-webkit-mask:radial-gradient(circle,transparent 60px,#000 61px);mask:radial-gradient(circle,transparent 60px,#000 61px);animation:spin 1.6s linear infinite}
+.orbit .ring.two{inset:16px;background:conic-gradient(from 180deg,transparent 0 60%,#6f727b 100%);-webkit-mask:radial-gradient(circle,transparent 44px,#000 45px);mask:radial-gradient(circle,transparent 44px,#000 45px);animation-duration:2.6s;animation-direction:reverse}
+.orbit i{position:absolute;width:8px;height:8px;border-radius:50%;background:#ece8e2;top:50%;left:50%;margin:-4px;animation:orbit 3.2s linear infinite;box-shadow:0 0 12px #cd9a8499}
+.orbit i:nth-of-type(2){animation-delay:-1.07s;background:#cd9a84}.orbit i:nth-of-type(3){animation-delay:-2.13s;width:6px;height:6px;margin:-3px;background:#8e9099}
+.orbit .core{width:68px;height:68px;border-radius:50%;background:#242528;border:1px solid #3a3b41;color:#ece8e2;display:grid;place-items:center;animation:breathe 2.4s ease-in-out infinite}
+.progress-panel .stage{color:#cd9a84;font-size:13px;min-height:18px;margin:-6px 0 0;animation:fadeup .5s ease}
+.bar{width:min(100%,560px);height:8px;border-radius:99px;background:#2a2b2f;overflow:hidden}
+.bar span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#cd9a84,#ece8e2,#cd9a84);background-size:200% 100%;animation:shimmer 2s linear infinite;transition:width .6s ease}
+.progress-line{display:flex;gap:12px;align-items:baseline;justify-content:center;font-size:12px;color:#9a9ca3}.progress-line strong{font-size:22px;color:#ece8e2}
+.chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid #393a40;background:#222326;color:#c9cbd1;border-radius:99px;padding:7px 12px;font-size:11px}
+.chip.ok{color:#b6ebc6;border-color:#35503f}.chip.retry{color:#e7c9a4;border-color:#5a4a37}.chip.retry svg{animation:spin 1.2s linear infinite}.chip.fail{color:#f1b8aa;border-color:#865248}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:#cd9a84;animation:blink 1s ease-in-out infinite}
+.progress-panel small{max-width:560px;line-height:1.7}
+/* an image being made again */
+.image-box .remaking{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#141517cc;backdrop-filter:blur(2px);color:#ece8e2;font-size:12px}
+.image-box .remaking b{position:static;background:none;padding:0;font-weight:600}
+.spinner{width:38px;height:38px;border-radius:50%;border:3px solid #3a3b41;border-top-color:#ece8e2;border-right-color:#cd9a84;animation:spin .9s linear infinite}
+.image-box span.spinner{position:static;padding:0;background:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes orbit{from{transform:rotate(0) translateX(66px)}to{transform:rotate(360deg) translateX(66px)}}
+@keyframes breathe{50%{transform:scale(1.07);box-shadow:0 0 28px #cd9a8433}}
+@keyframes shimmer{to{background-position:-200% 0}}
+@keyframes blink{50%{opacity:.25}}
+@keyframes fadeup{from{opacity:0;transform:translateY(5px)}}
+@media(prefers-reduced-motion:reduce){.orbit .ring,.orbit i,.orbit .core,.bar span,.chip .dot,.chip.retry svg,.spinner{animation:none}}
+.image-box span.spinner{border-radius:50%;width:38px;height:38px}
+.image-card.busy{opacity:1}.image-card.busy .image-details{opacity:.5}
+.image-details>div{gap:5px}.image-details>div>button{flex:none;justify-content:center;padding:9px}.image-details>div>.approve{flex:1 1 auto;min-width:0;padding:9px 6px;white-space:nowrap}

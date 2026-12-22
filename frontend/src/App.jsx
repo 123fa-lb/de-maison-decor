@@ -18,6 +18,34 @@ const PAGES = {
 const STEPS = ['Upload', 'Configure', 'Create', 'Review'];
 const RUN_KEY = 'studio-run';
 
+const STAGES = ['Reading your product photos', 'Setting up the studio light', 'Straightening and cleaning the product',
+  'Placing it in an Indian home', 'Matching the real colours', 'Polishing the finish', 'Framing the close-ups', 'Almost there'];
+
+/** The waiting screen: a turning studio ring, changing steps, a live bar and counts (made, being made, retried, failed). */
+function Progress({ run }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => { const t = setInterval(() => setTick(n => n + 1), 1000); return () => clearInterval(t); }, []);
+  const secs = Math.max(0, Math.floor(Date.now() / 1000 - run.created));
+  const share = run.total ? Math.round(run.finished / run.total * 100) : 0;
+  const making = Math.max(0, run.total - run.finished - (run.retrying || 0));
+  return <section className="progress-panel">
+    <div className="orbit" aria-hidden="true"><span className="ring" /><span className="ring two" /><i /><i /><i />
+      <div className="core">{run.speed === 'batch' ? <Clock size={28} /> : <Sparkles size={28} />}</div></div>
+    <h2>{run.waiting ? 'The AI server is making your images' : 'Creating your images'}</h2>
+    <p className="stage" key={Math.floor(tick / 3)}>{STAGES[Math.floor(tick / 3) % STAGES.length]}...</p>
+    <div className="bar"><span style={{ width: `${Math.max(share, 4)}%` }} /></div>
+    <div className="progress-line"><strong>{share}%</strong><span>{run.finished} of {run.total} done · {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, '0')}</span></div>
+    <div className="chips">
+      <span className="chip ok"><Check size={13} /> {run.made ?? run.finished} made</span>
+      {making > 0 && <span className="chip live"><span className="dot" /> {making} being made</span>}
+      {run.retrying > 0 && <span className="chip retry"><RefreshCw size={13} /> {run.retrying} failed, making again</span>}
+      {run.failed > 0 && <span className="chip fail"><X size={13} /> {run.failed} failed</span>}
+    </div>
+    <small>{run.speed === 'batch' ? 'Sent as one batch at half price: usually 5 to 20 minutes, at most 24 hours. ' : 'Made one by one at full speed. '}
+      A failed image is made again on its own. You can close this page; the images are saved on the server.</small>
+  </section>;
+}
+
 function checkProduct(p, settings, templates) {
   const c = p.counts;
   if (settings.whiteMode === 'free' && c.white > p.files.length)
@@ -213,11 +241,7 @@ function Studio({ status, onLogout }) {
             <div className="bottom-actions"><span>{total} images · about <span className="cost">{inr(cost)}</span>{selected.length > 1 && <> · {inr(cost / selected.length)} per SKU</>}</span>
               <button className="primary" disabled={sending} onClick={review}><Sparkles size={17} /> Create {total} images</button></div></>}
 
-          {step === 3 && run && <section className="progress-panel"><div className="pulse">{run.speed === 'batch' ? <Clock size={30} /> : <Sparkles size={30} />}</div>
-            <h2>{run.waiting ? 'The AI server is making your images' : 'Creating your images'}</h2>
-            <p>{run.speed === 'batch' ? 'Sent as one batch at half price. This usually takes 5 to 20 minutes, at most 24 hours.' : 'Making the images one by one.'}</p>
-            <strong>{run.finished} / {run.total} requests</strong><progress value={run.finished} max={run.total || 1} />
-            <small>You can close this page. The images are saved on the server and show here when you come back.</small></section>}
+          {step === 3 && run && <Progress run={run} />}
 
           {step === 4 && <>
             <div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved of {results.length} created{run?.usd ? ` · cost ${inr(run.usd)}` : ''}</p></div><div className="review-btns">
@@ -226,11 +250,12 @@ function Studio({ status, onLogout }) {
               <button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Download ZIP ({approved.length})</button></div></div>
             <div className="filterline">{[['all', 'All images'], ...CATEGORIES.map(c => [c.key, c.title])].map(([k, t]) => <button key={k} className={filter === k ? 'chosen' : ''} onClick={() => setFilter(k)}>{t}</button>)}</div>
             <div className="gallery">{shown.map((r, i) => <div className={`image-card ${redoing === r.id ? 'busy' : ''}`} key={r.id}>
-              <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button></div>
+              <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button>
+                {redoing === r.id && <div className="remaking"><span className="spinner" /><b>Making again...</b></div>}</div>
               <div className="image-details"><strong>{titleOf(r.category)}</strong><small>{r.sku} · {r.label || `Image ${r.number}`}</small>{r.warning && <small className="warn">{r.warning}</small>}<div>
                 <button className={`approve ${r.approved ? 'approved' : ''}`} onClick={() => approve(r)}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button>
-                <button onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button>
                 <button disabled={!!redoing} onClick={() => redo(r)} aria-label="Make again" title={`Make again ${redoPrice(r)}`}><RefreshCw size={15} /></button>
+                <button onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button>
                 <button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div></div>)}</div>
             {!results.length && <div className="notice">No images were created.</div>}
             <div className="bottom-actions"><button className="secondary" disabled={!products.length} onClick={() => setStep(2)}>Back to settings</button><button className="secondary" onClick={startOver}>New products</button></div></>}
