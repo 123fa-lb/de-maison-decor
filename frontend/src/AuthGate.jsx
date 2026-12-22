@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, ArrowRight, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import './auth.css';
 
 import { API } from './api';
+import Wireframe from './Wireframe';
 
 async function authRequest(path, options, timeout, controller = new AbortController()) {
   const timer = setTimeout(() => controller.abort(), timeout);
@@ -87,60 +88,28 @@ export default function AuthGate({ children }) {
 
   if (status === 'ready') return children(signOut, account);
 
-  return (
-    <div className="ma-auth-page">
-      <main className="ma-auth-layout">
-        <section className="ma-auth-left" aria-label="Studio sign in">
-          <div className="ma-auth-form-wrap">
-            <div className="ma-auth-brand">
-              <img src="/de-maison-logo.png" alt="De Maison Decor logo" />
-              <div><strong>DE MAISON DECOR</strong><span>IMAGE CREATION STUDIO</span></div>
-            </div>
-            <div className="ma-auth-login">
-                <div className="ma-auth-eyebrow">WELCOME BACK</div>
-                <h1>Sign in to your studio</h1>
-                <p className="ma-auth-subtitle">Access your private product image creation workspace.</p>
-                <form onSubmit={signIn}>
-                  <label htmlFor="ma-user">Username</label>
-                  <input id="ma-user" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} placeholder="Enter your username" required />
-                  <label htmlFor="ma-password">Password</label>
-                  <div className="ma-auth-pass">
-                    <input id="ma-password" type={visible ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Enter your password" required />
-                    <button type="button" onClick={() => setVisible(v => !v)} aria-label={visible ? 'Hide password' : 'Show password'}>{visible ? <EyeOff size={18} /> : <Eye size={18} />}</button>
-                  </div>
-                  {error && <div className="ma-auth-error" role="alert">{error}</div>}
-                  {waiting && <p className="ma-auth-subtitle" role="status">The studio is taking a little longer to respond.</p>}
-                  <button className="ma-auth-submit" type="submit" disabled={busy}>
-                    {busy ? 'Signing in…' : 'Enter Studio'} <ArrowRight size={17} />
-                  </button>
-                </form>
-                <div className="ma-auth-foot"><ShieldCheck size={15} /> Secure client access</div>
-            </div>
-          </div>
-        </section>
-        <aside className="ma-auth-right" aria-label="About De Maison Decor Studio">
-          <div className="ma-auth-feature">
-            <div className="ma-auth-eyebrow">DE MAISON DECOR / STUDIO</div>
-            <h2>Product photography, <em>made for your catalogue.</em></h2>
-            <p className="ma-auth-feature-desc">Turn your product photos into polished, marketplace-ready images. Create consistent visuals for every SKU, from a single product to an entire collection.</p>
-            <div className="ma-auth-features">
-              <div><span className="ma-auth-tick">✓</span><span><strong>Complete image sets</strong><small>White background, dimensions, close-ups, lifestyle and infographics</small></span></div>
-              <div><span className="ma-auth-tick">✓</span><span><strong>Single product or batch upload</strong><small>Process individual images or organize multiple products by SKU</small></span></div>
-              <div><span className="ma-auth-tick">✓</span><span><strong>Organized downloads</strong><small>Keep generated images together and export them in a ZIP</small></span></div>
-            </div>
-            <div className="ma-auth-preview" aria-hidden="true">
-              <div className="ma-auth-preview-head"><span>IMAGE CREATION WORKFLOW</span><span className="ma-auth-preview-ready"><i /> Studio ready</span></div>
-              <div className="ma-auth-preview-steps">
-                <div><span className="ma-auth-step-num">01</span><strong>Upload</strong><small>Product photos</small></div>
-                <ArrowRight size={17} />
-                <div><span className="ma-auth-step-num">02</span><strong>Create</strong><small>Studio images</small></div>
-                <ArrowRight size={17} />
-                <div><span className="ma-auth-step-num">03</span><strong>Download</strong><small>Organized ZIP</small></div>
-              </div>
-            </div>
-          </div>
-        </aside>
-      </main>
-    </div>
-  );
+  return <div className="auth">
+    <main className="auth-form">
+      <div className="brand"><img src="/de-maison-logo.png" alt="" /><div><strong>De Maison Decor</strong><small>Product Studio</small></div></div>
+      <form onSubmit={signIn}>
+        <h1>Sign in</h1>
+        <label className="field" htmlFor="ma-user">Username<input id="ma-user" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} required /></label>
+        <label className="field" htmlFor="ma-password">Password</label>
+        <div className="auth-pass"><input id="ma-password" type={visible ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required />
+          <button type="button" onClick={() => setVisible(v => !v)} aria-label={visible ? 'Hide password' : 'Show password'}>{visible ? <EyeOff size={18} /> : <Eye size={18} />}</button></div>
+        {error && <div className="error" role="alert">{error}</div>}
+        {waiting && <p className="hint" role="status">The studio is waking up. This can take a minute.</p>}
+        <button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in...' : 'Sign in'}</button>
+      </form>
+    </main>
+    <aside className="auth-side">
+      <div className="auth-art" aria-hidden="true">{['callouts', 'lifestyle_text', 'zoom', 'gifting', 'benefits', 'where_to_use'].map(n => <Wireframe key={n} name={n} />)}</div>
+      <h2>One product photo in. A full set for Amazon and Flipkart out.</h2>
+      <ul>
+        <li><b>Every image type</b>White background, lifestyle, close-up, infographic and dimensions.</li>
+        <li><b>100 SKUs in one go</b>Upload a folder or ZIP. Images come back sorted by SKU.</li>
+        <li><b>You approve, then download</b>Make any image again, then take the approved ones as a ZIP.</li>
+      </ul>
+    </aside>
+  </div>;
 }

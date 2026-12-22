@@ -395,15 +395,27 @@ def resume():
         threading.Thread(target=_work, args=(run["id"],), daemon=True).start()
 
 
+def _asked(task):
+    """Images the seller ordered in this request; the spare photos on a sheet are extras."""
+    if task["kind"] == "white_sheet":
+        return task["count"]
+    return sum(not p.get("extra") for p in task["panels"]) if task["kind"] == "scene_sheet" else 1
+
+
 def summary(run):
     tasks = run["tasks"]
+
+    def count(want):
+        return sum(_asked(t) for t in tasks if want(t))
+
     ids = [i for t in tasks for i in t["images"]]
     rows = {r["id"]: r for r in store.images(ids)} if ids else {}
     return dict(id=run["id"], status=run["status"], speed=run["speed"], created=run["created"],
-                total=len(tasks), finished=sum(t["status"] in ("done", "failed") for t in tasks),
-                waiting=sum(t["status"] == "waiting" for t in tasks), made=sum(t["status"] == "done" for t in tasks),
-                failed=sum(t["status"] == "failed" for t in tasks),
-                retrying=sum(t["status"] in ("pending", "sending") and t.get("tries", 0) > 0 for t in tasks), usd=sum(t["usd"] + t.get("spent", 0.0) for t in tasks),
+                total=count(lambda t: True), finished=count(lambda t: t["status"] in ("done", "failed")),
+                waiting=count(lambda t: t["status"] == "waiting"), made=count(lambda t: t["status"] == "done"),
+                failed=count(lambda t: t["status"] == "failed"),
+                retrying=count(lambda t: t["status"] in ("pending", "sending") and t.get("tries", 0) > 0),
+                usd=sum(t["usd"] + t.get("spent", 0.0) for t in tasks),
                 errors=[f"{t['sku']}, {t['category']}: {t['error']}" for t in tasks if t["error"]],
                 images=[rows[i] for i in ids if i in rows])
 

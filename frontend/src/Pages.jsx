@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Download, Eye } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Download, Eye, Search } from 'lucide-react';
 import { api, download, rupees, titleOf } from './api';
 import Pic from './Pic';
 import Preview from './Preview';
@@ -28,24 +28,46 @@ function byDate(rows) {
   return months;
 }
 
+const PAGE = 120;
+
 export function History() {
-  const { data, error } = useLoad('/api/images');
-  const [view, setView] = useState(-1);
-  if (error) return <div className="error">{error}</div>;
-  if (!data) return <div className="notice">Loading...</div>;
-  if (!data.length) return <div className="notice">No images yet. Create some from Image Creation.</div>;
-  return <>{byDate(data).map(([month, days]) => <section className="history-month" key={month}>
-    <h2>{month}</h2>
-    {days.map(([day, rows]) => <div className="history-day" key={day}>
-      <h3>{day}<small>{rows.length} image{rows.length === 1 ? '' : 's'}</small></h3>
-      <div className="gallery">{rows.map(([r, i]) => <div className="image-card" key={r.id}>
-        <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button></div>
-        <div className="image-details"><strong>{titleOf(r.category)}</strong><small>{r.sku} · {when(r.created)}</small>
-          <div><button onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button><button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div>
-      </div>)}</div>
-    </div>)}
-  </section>)}
-  {view >= 0 && <Preview images={data} index={view} onIndex={setView} onClose={() => setView(-1)} />}</>;
+  const [query, setQuery] = useState(''), [data, setData] = useState(null), [more, setMore] = useState(false);
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [view, setView] = useState(-1);
+  const latest = useRef(0);
+  const load = useCallback(async (q, old) => {
+    const turn = latest.current += 1;  // an answer to an older search is ignored
+    setBusy(true); setError('');
+    try {
+      const rows = await api(`/api/images?limit=${PAGE}&skip=${old.length}&q=${encodeURIComponent(q)}`);
+      if (turn !== latest.current) return;
+      const seen = new Set(old.map(r => r.id));  // new images move the list, so a row can come twice
+      setData([...old, ...rows.filter(r => !seen.has(r.id))]); setMore(rows.length === PAGE);
+    } catch (e) { if (turn === latest.current) setError(e.message); }
+    if (turn === latest.current) setBusy(false);
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(() => load(query.trim(), []), query ? 350 : 0);
+    return () => clearTimeout(t);
+  }, [query, load]);
+  return <>
+    <div className="page-tools"><label className="search"><Search size={16} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Find a SKU" aria-label="Find a SKU" /></label></div>
+    {error && <div className="error">{error}</div>}
+    {!data && !error && <div className="notice">Loading your images...</div>}
+    {data && !data.length && <div className="notice">{query ? 'No image has this SKU.' : 'No images yet. Make some from Create images.'}</div>}
+    {data && byDate(data).map(([month, days]) => <section className="history-month" key={month}>
+      <h2>{month}</h2>
+      {days.map(([day, rows]) => <div className="history-day" key={day}>
+        <h3>{day}<small>{rows.length} image{rows.length === 1 ? '' : 's'}</small></h3>
+        <div className="gallery">{rows.map(([r, i]) => <div className="image-card" key={r.id}>
+          <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button></div>
+          <div className="image-details"><div><strong>{r.sku}</strong><small>{titleOf(r.category)}, {when(r.created)}</small></div>
+            <div className="acts"><button className="approve" onClick={() => download(r)}><Download size={15} /> Download</button>
+              <button className="icon-btn" onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button></div></div>
+        </div>)}</div>
+      </div>)}
+    </section>)}
+    {data && more && <div className="more"><button className="secondary" disabled={busy} onClick={() => load(query.trim(), data)}>{busy ? 'Loading...' : 'Load more'}</button></div>}
+    {data && view >= 0 && <Preview images={data} index={view} onIndex={setView} onClose={() => setView(-1)} />}</>;
 }
 
 export function Usage({ status }) {

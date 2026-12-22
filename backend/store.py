@@ -3,6 +3,7 @@ The local folder is only a working copy: the server's disk is wiped on restart, 
 brought back from the database."""
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -130,8 +131,10 @@ def images(ids):
     return [found[i] for i in ids if i in found]
 
 
-def recent(limit=500):
-    return [public(r) for r in _col("images").find().sort("created", -1).limit(limit)]
+def recent(limit=120, skip=0, sku=""):
+    """Images, newest first; sku: part of a SKU name to look for."""
+    want = {"sku": {"$regex": re.escape(sku), "$options": "i"}} if sku else {}
+    return [public(r) for r in _col("images").find(want).sort("created", -1).skip(skip).limit(limit)]
 
 
 def image_bytes(iid, thumb=False):

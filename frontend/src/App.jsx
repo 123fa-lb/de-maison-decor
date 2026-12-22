@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { AlertCircle, ArrowLeft, BarChart3, Check, ChevronRight, Clock, Download, Eye, FileArchive, FolderOpen, ImagePlus, Images, KeyRound,
-  LogOut, RefreshCw, Search, ShieldCheck, Sparkles, UploadCloud, X } from 'lucide-react';
-import { api, CATEGORIES, clean, download, imageBlob, imageCount, ORDER, planOf, points, post, price, QUALITY, requestsFor, rupees, saveBlob, titleOf } from './api';
-import Pic from './Pic';
+import { AlertCircle, ArrowLeft, BarChart3, Check, Clock, Download, FileArchive, FolderOpen, ImagePlus, Images, KeyRound,
+  LogOut, RefreshCw, Search, Sparkles, UploadCloud, X } from 'lucide-react';
+import { api, CATEGORIES, clean, imageBlob, imageCount, ORDER, planOf, points, post, price, QUALITY, requestsFor, rupees, saveBlob, SCENES, titleOf } from './api';
 import AuthGate from './AuthGate';
+import { Counts, fillTypes, InfographicTypes, Segmented } from './Controls';
 import { fromDrop, fromZip, toProducts } from './importer';
-import ProductCard from './ProductCard';
+import ProductCard, { countOf, step as stepCount } from './ProductCard';
 import { History, Usage } from './Pages';
-import Preview from './Preview';
+import Review from './Review';
+import { readSizeSheet, saveSizeSheet } from './sizes';
 
 const PAGES = {
-  create: ['Image Creation', 'Create professional product images, organised by SKU.', ImagePlus],
-  usage: ['Credits & Report', 'What was created and what it cost.', BarChart3],
-  history: ['Generated Images', 'Images you created, newest first.', Images],
+  create: ['Create images', 'Turn product photos into images for Amazon and Flipkart.', ImagePlus],
+  history: ['Generated images', 'Everything made in the last 30 days, newest first.', Images],
+  usage: ['Cost report', 'What was made and what it cost.', BarChart3],
 };
-const STEPS = ['Upload', 'Configure', 'Create', 'Review'];
-const RUN_KEY = 'studio-run';
+const STEPS = ['Upload', 'Choose images', 'Creating', 'Check and download'];
+const RUN_KEY = 'studio-run', OK_KEY = 'studio-approved';
+const MAX_SKUS = 200;  // the server takes this many in one order
+const ZIP_IMAGES = 200;  // a bigger download is split, so the browser does not run out of memory
 
-const STAGES = ['Reading your product photos', 'Setting up the studio light', 'Straightening and cleaning the product',
+const SPEED = [['batch', 'Half price', 'Usually ready in 5 to 20 minutes, at most 24 hours.'], ['instant', 'Instant', 'Full price, images start coming straight away.']];
+const WHITE = [['ai', 'AI studio', 'AI makes new angles on pure white.'], ['free', 'My photos', 'Free. Only the background is removed, one image per photo.']];
+
+const STAGES = ['Looking at your photos', 'Setting up the light', 'Straightening and cleaning the product',
   'Placing it in an Indian home', 'Matching the real colours', 'Polishing the finish', 'Framing the close-ups', 'Almost there'];
 
 /** The waiting screen: a turning studio ring, changing steps, a live bar and counts (made, being made, retried, failed). */
@@ -46,59 +52,79 @@ function Progress({ run }) {
   </section>;
 }
 
-function checkProduct(p, settings, templates) {
-  const c = p.counts;
+/** What is still missing for a SKU: a short word for the list and a full sentence. */
+function issueOf(p, settings, templates) {
+  const c = p.counts, say = (short, text) => ({ short, text: `${p.sku}: ${text}` });
+  if (!imageCount(p)) return say('No images', 'choose at least one image.');
   if (settings.whiteMode === 'free' && c.white > p.files.length)
-    return `${p.sku}: free white background makes one image per photo and you uploaded ${p.files.length}. Set White Background to ${p.files.length}, or choose AI studio.`;
+    return say('Few photos', `free white background makes one image per photo, and there are ${p.files.length}.`);
   if (p.templates.length && !(p.autoText !== false && !points(p).length)) {
-    if (!p.heading.trim() && p.autoText === false) return `${p.sku}: enter the infographic heading.`;
+    if (!p.heading.trim() && p.autoText === false) return say('Add heading', 'write the infographic heading.');
     const n = points(p).length;
     for (const t of templates.filter(x => p.templates.includes(x.key)))
-      if (n < t.points[0] || n > t.points[1]) return `${p.sku}: ${t.name} needs ${t.points[0]} to ${t.points[1]} points; you entered ${n}.`;
+      if (n < t.points[0] || n > t.points[1]) return say('Check points', `${t.name} needs ${t.points[0]} to ${t.points[1]} points. You wrote ${n}.`);
   }
-  if (c.dimension && !planOf(p, settings).items.length) return `${p.sku}: enter at least one measurement for the dimension image.`;
-  return '';
+  if (c.dimension && !planOf(p, settings).items.length) return say('Add size', 'enter the product size for the dimension image.');
+  return null;
 }
 
-function Studio({ status, onLogout }) {
-  const single = useRef(null), folder = useRef(null), zip = useRef(null);
-  const [page, setPage] = useState('create'), [step, setStep] = useState(1);
-  const [products, setProducts] = useState([]), [results, setResults] = useState([]), [run, setRun] = useState(null);
-  const [settings, setSettings] = useState({ quality: 'balanced', speed: 'batch', whiteMode: status.ai_ready ? 'ai' : 'free', retouch: true });
-  const [query, setQuery] = useState(''), [filter, setFilter] = useState('all'), [dragging, setDragging] = useState(false);
-  const [sending, setSending] = useState(false), [redoing, setRedoing] = useState(''), [confirm, setConfirm] = useState(false);
-  const [view, setView] = useState(-1), [errors, setErrors] = useState([]);
-  const batch = settings.speed === 'batch';
+/** Free white background makes one image per photo, so the count never goes above the number of photos. */
+const fit = (p, mode) => mode === 'free' && p.counts.white > p.files.length ? { ...p, counts: { ...p.counts, white: p.files.length } } : p;
+const savedApprovals = () => { try { return new Set(JSON.parse(localStorage.getItem(OK_KEY)) || []); } catch { return new Set(); } };
 
-  const selected = products.filter(p => p.selected && imageCount(p) > 0);
-  const total = selected.reduce((s, p) => s + imageCount(p), 0);
-  const approved = results.filter(r => r.approved);
-  const shown = results.filter(r => filter === 'all' || r.category === filter);
-  const visible = products.filter(p => p.sku.toLowerCase().includes(query.toLowerCase()));
-  const { costs, requests } = useMemo(() => {
+function Studio({ status, onLogout }) {
+  const single = useRef(null), folder = useRef(null), zip = useRef(null), sheet = useRef(null);
+  const [page, setPage] = useState('create'), [step, setStep] = useState(1);
+  const [products, setProducts] = useState([]), [made, setMade] = useState([]), [run, setRun] = useState(null);
+  const [okIds, setOkIds] = useState(savedApprovals);
+  const [settings, setSettings] = useState({ quality: 'balanced', speed: 'batch', whiteMode: status.ai_ready ? 'ai' : 'free', retouch: true });
+  const [query, setQuery] = useState(''), [show, setShow] = useState('all'), [open, setOpen] = useState(''), [dragging, setDragging] = useState(false);
+  const [sending, setSending] = useState(null), [redoing, setRedoing] = useState(''), [confirm, setConfirm] = useState(false);
+  const [zipping, setZipping] = useState(''), [errors, setErrors] = useState([]), [note, setNote] = useState('');
+  const batch = settings.speed === 'batch', many = products.length > 1;
+
+  const results = useMemo(() => made.map(r => ({ ...r, approved: okIds.has(r.id) })), [made, okIds]);
+  const { rows, costs, requests } = useMemo(() => {
     const by = {};
     let n = 0;
-    for (const p of selected) for (const r of requestsFor(p, settings, status)) {
-      by[r.category] = (by[r.category] || 0) + price(r.size, p.files.length, status, batch);
-      n += 1;
-    }
-    return { costs: by, requests: n };
-  }, [selected, settings, status, batch]);
+    const list = products.map(p => {
+      let usd = 0;
+      for (const r of requestsFor(p, settings, status)) {
+        const one = price(r.size, p.files.length, status, batch);
+        usd += one;
+        if (p.selected) { by[r.category] = (by[r.category] || 0) + one; n += 1; }
+      }
+      return { p, usd, issue: issueOf(p, settings, status.templates) };
+    });
+    return { rows: list, costs: by, requests: n };
+  }, [products, settings, status, batch]);
+  const ticked = rows.filter(r => r.p.selected), selected = ticked.filter(r => imageCount(r.p) > 0).map(r => r.p);
+  const need = ticked.filter(r => r.issue).length;
+  const total = selected.reduce((s, p) => s + imageCount(p), 0);
   const cost = Object.values(costs).reduce((a, b) => a + b, 0);
   const inr = usd => usd ? rupees(usd, status.usd_inr) : 'Free';
-  const redoPrice = r => ['dimension'].includes(r.category) || (r.category === 'white' && r.label?.startsWith('Photo'))
+  // The open SKU stays in the list, so it does not vanish while its last missing detail is typed.
+  const visible = rows.filter(({ p, issue }) => p.key === open
+    || (p.sku.toLowerCase().includes(query.trim().toLowerCase()) && (show === 'all' || (p.selected && issue))));
+  const redoText = r => ['dimension'].includes(r.category) || (r.category === 'white' && r.label?.startsWith('Photo'))
     ? '(free)' : `(${inr(price(status.redo_size, 1, status, false))})`;
 
   useEffect(() => { window.scrollTo(0, 0); }, [step, page]);
+  useEffect(() => { localStorage.setItem(OK_KEY, JSON.stringify([...okIds])); }, [okIds]);
+  useEffect(() => {
+    if (!sending) return undefined;
+    const stay = e => e.preventDefault();  // the browser asks before the page is closed in the middle of an upload
+    window.addEventListener('beforeunload', stay);
+    return () => window.removeEventListener('beforeunload', stay);
+  }, [sending]);
 
   // A run keeps going on the server; follow it, also after the page is reopened.
   const follow = useCallback(async id => {
     try {
       const r = await api(`/api/runs/${id}`);
-      setRun(r);
+      setRun(r); setMade(r.images);
       if (r.status !== 'done') setErrors([]);  // the server answered again, so an old connection message goes away
-      setResults(old => r.images.map(i => ({ ...i, approved: old.find(o => o.id === i.id)?.approved || false })));
-      if (r.status === 'done') { setErrors(r.errors); setStep(4); }
+      if (r.status === 'done') { setErrors(r.errors.length > 5 ? [...r.errors.slice(0, 4), `${r.errors.length - 4} more images could not be made.`] : r.errors); setStep(4); }
       return r.status;
     } catch (e) {
       if (/no longer/.test(e.message)) { localStorage.removeItem(RUN_KEY); setErrors([e.message]); return 'done'; }
@@ -117,12 +143,27 @@ function Studio({ status, onLogout }) {
     return () => clearInterval(timer);
   }, [step, run, follow]);
 
-  const patch = (key, data) => setProducts(all => all.map(p => p.key === key ? { ...p, ...data } : p));
+  const patch = (key, data) => {
+    if (!('pieces' in data || 'serverId' in data)) setErrors([]);  // the seller changed something, so an old message goes away
+    setProducts(all => all.map(p => p.key === key ? fit({ ...p, ...data }, settings.whiteMode) : p));
+  };
+  const patchAll = change => { setErrors([]); setProducts(all => all.map(p => p.selected ? fit({ ...p, ...change(p) }, settings.whiteMode) : p)); };
+  /** The value all ticked SKUs share, or null when they differ. */
+  const shared = get => {
+    const values = ticked.map(r => get(r.p));
+    return values.every(v => v === values[0]) ? values[0] ?? null : null;
+  };
+  function setWhite(mode) {
+    setSettings({ ...settings, whiteMode: mode });
+    setProducts(all => all.map(p => mode === 'free' ? fit({ ...p, whiteAi: p.counts.white }, mode)
+      : { ...p, counts: { ...p.counts, white: p.whiteAi ?? p.counts.white }, whiteAi: undefined }));
+  }
   async function load(get, one = false) {
     setErrors([]);
     try {
-      setProducts(toProducts(await get(), one));
-      setQuery(''); setStep(2);
+      const list = toProducts(await get(), one).map(p => fit(p, settings.whiteMode));
+      setProducts(list);
+      setOpen(list.length === 1 ? list[0].key : ''); setQuery(''); setShow('all'); setNote(''); setStep(2);
     } catch (e) { setErrors([e.message]); }
   }
   const pick = (e, one) => {
@@ -136,10 +177,26 @@ function Studio({ status, onLogout }) {
     const files = [...e.dataTransfer.files], data = fromDrop(e.dataTransfer); // must be read before this handler returns
     load(() => files.length === 1 && /\.zip$/i.test(files[0].name) ? fromZip(files[0]) : data);
   }
+  async function fillSizes(e) {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrors([]); setNote('');
+    try {
+      const { products: next, filled, skipped } = readSizeSheet(await file.text(), products);
+      setProducts(next);
+      setNote(`Sizes filled for ${filled} SKU${filled === 1 ? '' : 's'}.`);
+      if (skipped.length) setErrors([`Not used, check the SKU, number or unit: ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ` and ${skipped.length - 8} more` : ''}.`]);
+    } catch (err) { setErrors([err.message]); }
+  }
   function review() {
-    const issues = !total ? ['Select a SKU and at least one image.'] : selected.map(p => checkProduct(p, settings, status.templates)).filter(Boolean);
+    const wrong = ticked.filter(r => r.issue), issues = wrong.slice(0, 3).map(r => r.issue.text);
+    if (wrong.length > 3) issues.push(`${wrong.length - 3} more SKUs need something. They are shown in the list above.`);
+    if (!ticked.length) issues.push('Tick at least one SKU.');
+    if (ticked.length > MAX_SKUS) issues.push(`One order can have ${MAX_SKUS} SKUs. Untick ${ticked.length - MAX_SKUS} and create them in the next order.`);
     if (requests && !status.ai_ready) issues.unshift('The AI key is not set on the server yet. Until then only free white background and dimension images work.');
     setErrors(issues);
+    if (wrong.length) { setQuery(''); setShow(many ? 'need' : 'all'); setOpen(wrong[0].p.key); }
     if (!issues.length) setConfirm(true);
   }
   async function serverId(p) {
@@ -147,132 +204,174 @@ function Studio({ status, onLogout }) {
     const body = new FormData();
     body.append('sku', p.sku);
     p.files.forEach(f => body.append('files', f, f.name));
-    const { id } = await api('/api/products', { method: 'POST', body });
-    patch(p.key, { serverId: id });
-    return id;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { id } = await api('/api/products', { method: 'POST', body });
+        patch(p.key, { serverId: id });
+        return id;
+      } catch (e) {
+        if (e.stop || attempt === 3) throw e;
+        await new Promise(ok => setTimeout(ok, 2000 * attempt));
+      }
+    }
   }
   async function generate() {
-    setConfirm(false); setErrors([]); setSending(true);
+    setConfirm(false); setErrors([]);
+    const order = [];
     try {
-      const order = [];
-      for (const p of selected) order.push({ id: await serverId(p), plan: planOf(p, settings) });
+      for (const p of selected) {
+        setSending({ done: order.length, total: selected.length, sku: p.sku });
+        order.push({ id: await serverId(p), plan: planOf(p, settings) });
+      }
+      setSending({ done: order.length, total: selected.length, sku: '' });
       const r = await post('/api/runs', { settings: { quality: settings.quality, speed: settings.speed, retouch: settings.retouch }, products: order });
       localStorage.setItem(RUN_KEY, r.id);
-      setRun(r); setResults([]); setFilter('all'); setStep(3);
-    } catch (e) { setErrors([e.message]); }
-    setSending(false);
+      setRun(r); setMade([]); setOkIds(new Set()); setStep(3);
+    } catch (e) {
+      setErrors([e.message, ...(order.length && order.length < selected.length
+        ? [`${order.length} of ${selected.length} SKUs are uploaded. Press Create again and it continues from there.`] : [])]);
+    }
+    setSending(null);
   }
+  /** Makes one image again and gives the new image's id. */
   async function redo(item) {
     setRedoing(item.id); setErrors([]);
+    let id = '';
     try {
       const { image } = await post(`/api/images/${item.id}/redo`, {});
-      setResults(old => old.map(r => r.id === item.id ? { ...image, approved: false } : r));
+      id = image.id;
+      setMade(old => old.map(r => r.id === item.id ? image : r));
     } catch (e) { setErrors([e.message]); }
     setRedoing('');
+    return id;
   }
-  const approve = item => setResults(all => all.map(x => x.id === item.id ? { ...x, approved: !x.approved } : x));
+  const setApproved = (ids, on) => setOkIds(old => { const next = new Set(old); ids.forEach(i => on ? next.add(i) : next.delete(i)); return next; });
   async function exportZip() {
-    const out = new JSZip();
+    const approved = results.filter(r => r.approved);
+    let out = new JSZip(), inside = 0, done = 0, part = 1;
+    const save = async last => {
+      saveBlob(await out.generateAsync({ type: 'blob' }), last && part === 1 ? 'Approved_Images.zip' : `Approved_Images_${part}.zip`);
+      out = new JSZip(); inside = 0; part += 1;
+    };
     setErrors([]);
     try {
-      const skus = [...new Set(approved.map(r => r.sku))];
-      for (const sku of skus) {
+      for (const sku of new Set(approved.map(r => r.sku))) {
         const own = approved.filter(r => r.sku === sku).sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category) || a.number - b.number);
+        if (inside && inside + own.length > ZIP_IMAGES) await save(false);
         for (const [i, r] of own.entries()) {
+          setZipping(`Packing ${done += 1} of ${approved.length}`);
           out.file(`${clean(sku)}/${i + 1}_${r.category}.jpg`, await imageBlob(r.id));
         }
+        inside += own.length;
       }
-      saveBlob(await out.generateAsync({ type: 'blob' }), 'Approved_Images.zip');
+      await save(true);
     } catch (e) { setErrors([e.message]); }
+    setZipping('');
   }
-  const startOver = () => { localStorage.removeItem(RUN_KEY); setProducts([]); setResults([]); setRun(null); setErrors([]); setStep(1); };
-  const copyInfographic = src => setProducts(all => all.map(x => ({ ...x, templates: src.templates, heading: src.heading, features: src.features, autoText: src.autoText })));
+  const startOver = () => { localStorage.removeItem(RUN_KEY); setProducts([]); setMade([]); setOkIds(new Set()); setRun(null); setErrors([]); setNote(''); setStep(1); };
+  const copyInfographic = src => {
+    setProducts(all => all.map(x => ({ ...x, templates: src.templates, heading: src.heading, features: src.features, autoText: src.autoText })));
+    setNote(`Infographic from ${src.sku} is now on all SKUs.`);
+  };
 
   const nav = Object.entries(PAGES).map(([key, [title, , Icon]]) => [key, title, Icon]);
+  const problems = errors.map((e, i) => <div className="error" role="alert" key={i}><AlertCircle size={17} /> {e}</div>);
+  const sameTypes = shared(p => p.templates.join()), scene = shared(p => p.scene);
+  const anyInfographic = ticked.some(r => r.p.templates.length), anyLifestyle = ticked.some(r => r.p.counts.lifestyle);
+  const anySize = ticked.some(r => r.p.counts.dimension);
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><img src="/de-maison-logo.png" alt="" /><div><strong>DE MAISON DECOR</strong><small>PRODUCT STUDIO</small></div></div>
-      <div className="nav-label">WORKSPACE</div>
-      {nav.map(([key, title, Icon]) => <button key={key} className={`nav ${page === key ? 'active' : ''}`} onClick={() => setPage(key)}><Icon size={18} /> {title}</button>)}
-      <button className="nav logout" onClick={onLogout}><LogOut size={18} /> Sign out</button>
+      <div className="brand"><img src="/de-maison-logo.png" alt="" /><div><strong>De Maison Decor</strong><small>Product Studio</small></div></div>
+      {nav.map(([key, title, Icon]) => <button key={key} className={`nav ${page === key ? 'active' : ''}`} aria-current={page === key ? 'page' : undefined} onClick={() => setPage(key)}><Icon size={19} /> {title}</button>)}
+      <button className="nav logout" onClick={onLogout}><LogOut size={19} /> Sign out</button>
     </aside>
     <main className="main">
-      <header className="top"><div className="mobile-brand"><img src="/de-maison-logo.png" alt="" /> DE MAISON DECOR</div><span className="top-context">PRODUCT STUDIO</span>
-        {status.demo && <span className="top-status"><i className="online" />Demo mode</span>}</header>
+      <header className="mobile-top"><img src="/de-maison-logo.png" alt="" /> De Maison Decor<button className="icon-btn" onClick={onLogout} aria-label="Sign out"><LogOut size={17} /></button></header>
       <div className="container">
         <div className="heading"><h1>{PAGES[page][0]}</h1><p>{PAGES[page][1]}</p></div>
-        {status.demo && <div className="banner"><AlertCircle size={18} /> Demo mode: AI images are placeholders and nothing is charged.</div>}
-        {!status.ai_ready && <div className="banner"><KeyRound size={18} /><span>The AI key is not set on the server yet. Only free white background (one per photo) and dimension images work. Ask the admin to add it for everything else.</span></div>}
+        {status.demo && <div className="banner"><AlertCircle size={17} /> Demo mode: AI images are placeholders and nothing is charged.</div>}
+        {!status.ai_ready && <div className="banner"><KeyRound size={17} /><span>The AI key is not set on the server yet. Only free white background and dimension images work until the admin adds it.</span></div>}
         {page === 'history' && <History />}
         {page === 'usage' && <Usage status={status} />}
         {page === 'create' && <>
-          <div className="stepbar">{STEPS.flatMap((s, i) => [i > 0 && <ChevronRight key={`${s}-arrow`} size={15} />,
-            <span key={s} className={step > i ? 'on' : ''}>0{i + 1} {s}</span>])}</div>
+          <div className="stepbar">{STEPS.map((s, i) => <span key={s} className={step > i ? 'on' : ''} aria-current={step === i + 1 ? 'step' : undefined}>{s}</span>)}</div>
 
           {step === 1 && <div className="upload-layout">
-            <section className="panel"><h2>One product</h2><p>Two to four photos from different sides give the most accurate images. One photo also works.</p>
-              <button className="upload-single" onClick={() => single.current.click()}><ImagePlus size={27} /><span>Choose product photos</span><small>JPG, PNG or WEBP</small></button>
+            <section className="panel"><h2>One product</h2><p>Add 2 to 4 photos from different sides for the best result.</p>
+              <button className="dropzone" onClick={() => single.current.click()}><ImagePlus size={30} />Choose photos<small>JPG, PNG or WEBP</small></button>
               <input ref={single} type="file" hidden multiple accept="image/jpeg,image/png,image/webp" onChange={e => pick(e, true)} /></section>
-            <section className="panel batch-panel"><h2>Many products</h2><p>Each SKU folder is one product. Folder and SKU names are kept.</p>
+            <section className="panel"><h2>Many products</h2><p>Keep each product's photos in a folder named with its SKU.</p>
               <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={drop}>
-                <UploadCloud size={31} /><strong>Drag and drop a folder or ZIP</strong><div className="drop-actions">
-                  <button onClick={() => folder.current.click()}><FolderOpen size={16} /> Select folder</button>
-                  <button onClick={() => zip.current.click()}><FileArchive size={16} /> Select ZIP</button></div></div>
+                <UploadCloud size={32} />Drop a folder or ZIP here<small>100 SKUs at once is fine</small><div className="row-btns" style={{ justifyContent: 'center' }}>
+                  <button className="secondary" onClick={() => folder.current.click()}><FolderOpen size={16} /> Choose folder</button>
+                  <button className="secondary" onClick={() => zip.current.click()}><FileArchive size={16} /> Choose ZIP</button></div></div>
               <input ref={folder} type="file" hidden multiple webkitdirectory="" onChange={e => pick(e)} />
               <input ref={zip} type="file" hidden accept=".zip" onChange={e => { const f = e.target.files[0]; e.target.value = ''; if (f) load(() => fromZip(f)); }} /></section>
-            <div className="notice full"><ShieldCheck size={18} /> Your original photos are never changed.</div>
           </div>}
 
           {step === 2 && <>
-            <div className="section-top"><div><h2>Configure images</h2><p>{products.length} SKU(s) · {total} images · {requests} AI request(s)</p></div>
-              <button className="secondary" onClick={() => setStep(1)}><ArrowLeft size={16} /> Change upload</button></div>
-            <div className="options">
-              <label>Speed and price<select value={settings.speed} onChange={e => setSettings({ ...settings, speed: e.target.value })}>
-                <option value="batch">Batch: half price, ready in minutes</option><option value="instant">Instant: full price</option></select></label>
-              <label>AI quality<select value={settings.quality} onChange={e => setSettings({ ...settings, quality: e.target.value })}>
-                {QUALITY.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
-              <label>White background<select value={settings.whiteMode} onChange={e => setSettings({ ...settings, whiteMode: e.target.value })}>
-                <option value="ai">AI studio (new angles)</option><option value="free">Free (your own photos)</option></select></label>
-              <label className="check"><input type="checkbox" checked={settings.retouch} onChange={e => setSettings({ ...settings, retouch: e.target.checked })} /> Fix dents and finish</label>
-            </div>
-            {products.length > 3 && <div className="toolbar"><div className="search"><Search size={16} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Find SKU" aria-label="Find SKU" /></div></div>}
-            <div className="sku-list">{visible.map(p => <ProductCard key={p.key} p={p} templates={status.templates} many={products.length > 1}
-              patch={d => patch(p.key, d)} copyText={() => copyInfographic(p)} />)}</div>
-            <div className="bottom-actions"><span>{total} images · about <span className="cost">{inr(cost)}</span>{selected.length > 1 && <> · {inr(cost / selected.length)} per SKU</>}</span>
-              <button className="primary" disabled={sending} onClick={review}><Sparkles size={17} /> Create {total} images</button></div></>}
+            <section className="panel">
+              <div className="panel-top"><h2>How to make them</h2><button className="link" onClick={() => setStep(1)}><ArrowLeft size={14} style={{ display: 'inline', verticalAlign: '-2px' }} /> Change photos</button></div>
+              <div className="options">
+                <Segmented label="Speed" options={SPEED} value={settings.speed} onChange={speed => setSettings({ ...settings, speed })} />
+                <Segmented label="Quality" options={QUALITY} value={settings.quality} onChange={quality => setSettings({ ...settings, quality })} />
+                <Segmented label="White background" options={WHITE} value={settings.whiteMode} onChange={setWhite} />
+              </div>
+              <label className="check after"><input type="checkbox" checked={settings.retouch} onChange={e => setSettings({ ...settings, retouch: e.target.checked })} /> Remove dents and marks from the product</label>
+            </section>
+
+            {many && <section className="panel">
+              <div className="panel-top"><h2>Images for every SKU</h2><p>Changes all {ticked.length} ticked SKUs. Open one below to make it different.</p></div>
+              <Counts value={k => shared(p => countOf(p, k))} onStep={(k, d) => ticked.length && patchAll(p => stepCount(p, k, countOf(ticked[0].p, k), d, status.templates))} />
+              {anyInfographic && <div className="stack after"><h3>Infographic type</h3>
+                <InfographicTypes chosen={sameTypes ? sameTypes.split(',') : []} templates={status.templates}
+                  onChange={t => patchAll(p => ({ templates: fillTypes([...new Set([...t, ...p.templates])], p.templates.length, status.templates) }))} /></div>}
+              {(anyLifestyle || anySize) && <div className="two after">
+                {anyLifestyle && <label className="field">Lifestyle background<select value={scene ?? ''} onChange={e => patchAll(() => ({ scene: e.target.value }))}>
+                  {scene === null && <option value="" disabled>Different per SKU</option>}{SCENES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>}
+                {anySize && <div className="field">Product sizes<div className="row-btns" style={{ marginTop: 6 }}>
+                  <button className="secondary" onClick={() => saveSizeSheet(ticked.filter(r => r.p.counts.dimension).map(r => r.p))}><Download size={16} /> Get size sheet</button>
+                  <button className="secondary" onClick={() => sheet.current.click()}><UploadCloud size={16} /> Upload filled sheet</button></div>
+                  <p className="hint" style={{ marginTop: 7 }}>Fill it in Excel and save as CSV. For a set, add one row per piece.</p>
+                  <input ref={sheet} type="file" hidden accept=".csv,text/csv" onChange={fillSizes} /></div>}
+              </div>}
+            </section>}
+
+            {many && <div className="toolbar">
+              <label className="check"><input type="checkbox" checked={ticked.length === products.length} ref={el => { if (el) el.indeterminate = ticked.length > 0 && ticked.length < products.length; }}
+                onChange={e => setProducts(all => all.map(p => ({ ...p, selected: e.target.checked })))} /> {ticked.length} of {products.length} SKUs</label>
+              <div className="chosen-row">{[['all', 'All'], ['need', `Needs attention (${need})`]].map(([k, t]) =>
+                <button key={k} className={`pill ${show === k ? 'chosen' : ''}`} aria-pressed={show === k} onClick={() => { setShow(k); setOpen(''); }}>{t}</button>)}</div>
+              <label className="search"><Search size={16} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Find a SKU" aria-label="Find a SKU" /></label></div>}
+            {note && <div className="notice" role="status" style={{ margin: '0 0 10px' }}><Check size={17} /> {note}</div>}
+            <div className="sku-list" style={many ? undefined : { marginTop: 16 }}>{visible.map(({ p, usd, issue }) => <ProductCard key={p.key} p={p} templates={status.templates} many={many}
+              open={open === p.key} onOpen={() => setOpen(open === p.key ? '' : p.key)} issue={issue} cost={inr(usd)} whiteMax={settings.whiteMode === 'free' ? Math.min(5, p.files.length) : 5}
+              patch={d => patch(p.key, d)} copyText={() => copyInfographic(p)} />)}
+              {!visible.length && <div className="notice" style={{ margin: 0 }}>{show === 'need' && !query ? 'Every SKU is ready.' : 'No SKU matches.'}</div>}</div>
+            <div className="action-bar">{problems}
+              <span><b>{total} images, about {inr(cost)}</b><small>{selected.length} SKU{selected.length === 1 ? '' : 's'}{selected.length > 1 && `, ${inr(cost / selected.length)} each`}</small></span>
+              <button className="primary" disabled={!!sending} onClick={review}><Sparkles size={17} /> Create images</button></div></>}
 
           {step === 3 && run && <Progress run={run} />}
 
-          {step === 4 && <>
-            <div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved of {results.length} created{run?.usd ? ` · cost ${inr(run.usd)}` : ''}</p></div><div className="review-btns">
-              <button className="secondary" disabled={!results.length} onClick={() => setView(0)}><Eye size={16} /> Preview all</button>
-              <button className="secondary" disabled={!results.length} onClick={() => setResults(all => all.map(r => ({ ...r, approved: true })))}>Approve all</button>
-              <button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Download ZIP ({approved.length})</button></div></div>
-            <div className="filterline">{[['all', 'All images'], ...CATEGORIES.map(c => [c.key, c.title])].map(([k, t]) => <button key={k} className={filter === k ? 'chosen' : ''} onClick={() => setFilter(k)}>{t}</button>)}</div>
-            <div className="gallery">{shown.map((r, i) => <div className={`image-card ${redoing === r.id ? 'busy' : ''}`} key={r.id}>
-              <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button>
-                {redoing === r.id && <div className="remaking"><span className="spinner" /><b>Making again...</b></div>}</div>
-              <div className="image-details"><strong>{titleOf(r.category)}</strong><small>{r.sku} · {r.label || `Image ${r.number}`}</small>{r.warning && <small className="warn">{r.warning}</small>}<div>
-                <button className={`approve ${r.approved ? 'approved' : ''}`} onClick={() => approve(r)}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button>
-                <button disabled={!!redoing} onClick={() => redo(r)} aria-label="Make again" title={`Make again ${redoPrice(r)}`}><RefreshCw size={15} /></button>
-                <button onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button>
-                <button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div></div>)}</div>
-            {!results.length && <div className="notice">No images were created.</div>}
-            <div className="bottom-actions"><button className="secondary" disabled={!products.length} onClick={() => setStep(2)}>Back to settings</button><button className="secondary" onClick={startOver}>New products</button></div></>}
-          {errors.map((e, i) => <div className="error" key={i}><AlertCircle size={16} style={{ flex: 'none' }} /> {e}</div>)}
+          {step === 4 && <Review results={results} cost={run?.usd ? inr(run.usd) : ''} redoing={redoing} redo={redo} redoText={redoText} setApproved={setApproved}
+            exportZip={exportZip} zipping={zipping} footer={<>
+              {products.length > 0 && <button className="secondary" onClick={() => setStep(2)}><ArrowLeft size={16} /> Back to settings</button>}
+              <button className="secondary" onClick={startOver}><ImagePlus size={16} /> New products</button></>} />}
+          {step !== 2 && problems}
         </>}
       </div>
-      <nav className="mobile-nav">{nav.map(([key, title, Icon]) => <button key={key} className={page === key ? 'active' : ''} onClick={() => setPage(key)}><Icon size={18} /> {title.split(' ')[0]}</button>)}</nav>
+      <nav className="mobile-nav">{nav.map(([key, title, Icon]) => <button key={key} className={page === key ? 'active' : ''} onClick={() => setPage(key)}><Icon size={20} /> {title.split(' ')[0]}</button>)}</nav>
     </main>
-    {confirm && <div className="overlay"><div className="dialog"><button className="close" onClick={() => setConfirm(false)} aria-label="Close"><X size={19} /></button>
-      <h2>Create {total} images?</h2><p>{requests} AI request(s){batch ? ' at the half-price batch rate' : ''}.</p>
+    {confirm && <div className="overlay"><div className="dialog" role="dialog" aria-modal="true"><button className="icon-btn" onClick={() => setConfirm(false)} aria-label="Close"><X size={18} /></button>
+      <h2>Create {total} images?</h2><p>{selected.length} SKU{selected.length === 1 ? '' : 's'}{batch ? ', at half price' : ', at full price'}.</p>
       <div className="cost-table">{[...ORDER, 'scenes'].filter(k => k in costs).map(k => <div key={k}><span>{titleOf(k)}</span><span>{inr(costs[k])}</span></div>)}
         <div className="sum"><span>About</span><span>{inr(cost)}</span></div></div>
-      {requests > 0 && <p style={{ marginTop: 16 }}>AI estimates sides not visible in your photos, and writes the infographic text itself, so check each image in the preview before approving.</p>}
-      <div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Create</button></div></div></div>}
-    {sending && <div className="overlay"><div className="dialog"><h2>Uploading photos...</h2></div></div>}
-    {view >= 0 && <Preview images={shown} index={view} onIndex={setView} onClose={() => setView(-1)} onApprove={approve}
-      onRedo={redo} redoText={redoPrice} busy={!!redoing} />}
+      {requests > 0 && <p className="hint">AI guesses the sides your photos do not show, so check every image before you use it.</p>}
+      <div className="dialog-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="primary" onClick={generate}>Create images</button></div></div></div>}
+    {sending && <div className="overlay"><div className="dialog" role="status"><h2>Uploading photos</h2>
+      <div className="bar"><span style={{ width: `${Math.max(3, sending.done / sending.total * 100)}%` }} /></div>
+      <p>{sending.sku ? `SKU ${sending.done + 1} of ${sending.total}: ${sending.sku}` : 'Starting your order...'}</p><p className="hint">Keep this page open until the upload finishes.</p></div></div>}
   </div>;
 }
 

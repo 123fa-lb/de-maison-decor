@@ -218,8 +218,8 @@ def redo(iid: str):
 # ------------------------------------------------------------------ results
 
 @app.get("/api/images")
-def images():
-    return store.recent()
+def images(limit: int = 120, skip: int = 0, q: str = ""):
+    return store.recent(max(1, min(limit, 500)), max(0, skip), q[:120])
 
 
 @app.get("/api/images/{iid}")

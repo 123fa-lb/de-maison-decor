@@ -248,6 +248,11 @@ assert len(s["errors"]) == 3 and not s["images"] and len(seen) == n + 3, s
 mode["status"] = 200
 
 assert c.get("/api/usage").json()["total"]["images"] >= 25
+every = c.get("/api/images?limit=500").json()
+assert [r["id"] for r in c.get("/api/images?limit=2&skip=1").json()] == [r["id"] for r in every[1:3]], "load more continues the list"
+sku = every[0]["sku"]
+assert {r["id"] for r in c.get("/api/images", params={"q": sku.lower(), "limit": 500}).json()} == {r["id"] for r in every if sku.lower() in r["sku"].lower()}
+assert c.get("/api/images", params={"q": ".*"}).json() == [], "a search is plain text, not a pattern"
 assert c.get("/api/images/..%2F..%2Fstudio").status_code == 404
 assert TestClient(main.app, base_url="http://localhost").get("/api/images").status_code == 401, "no cookie, no images"
 c.post("/api/auth/logout")

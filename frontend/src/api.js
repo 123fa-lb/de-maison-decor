@@ -1,11 +1,11 @@
 export const CATEGORIES = [
-  { key: 'white', title: 'White Background', max: 5 },
+  { key: 'white', title: 'White background', max: 5 },
   { key: 'lifestyle', title: 'Lifestyle', max: 4 },
   { key: 'closeup', title: 'Close-up', max: 4 },
   { key: 'infographic', title: 'Infographic', max: 2 },
   { key: 'dimension', title: 'Dimension (free)', max: 1 },
 ];
-const TITLES = { scenes: 'Lifestyle + Close-up' };
+const TITLES = { scenes: 'Lifestyle and close-up' };
 export const titleOf = key => TITLES[key] || CATEGORIES.find(c => c.key === key)?.title || key;
 export const ORDER = CATEGORIES.map(c => c.key);
 
@@ -15,12 +15,12 @@ export const PACKAGES = [
   { name: 'Option B', counts: { white: 5, lifestyle: 4, closeup: 2, dimension: 0 }, infographics: 2 },
 ];
 export const QUALITY = [
-  ['economy', 'Economy: all 2K'],
-  ['balanced', 'Balanced: white photos 4K'],
-  ['best', 'Best: white and lifestyle 4K'],
+  ['economy', 'Economy', 'All images in 2K.'],
+  ['balanced', 'Balanced', 'White background in 4K, the rest in 2K.'],
+  ['best', 'Best', 'White background and lifestyle in 4K.'],
 ];
 export const SCENES = [
-  ['auto', 'Auto (AI picks from the photo)'], ['living', 'Indian living room'], ['entry', 'Entrance console'],
+  ['auto', 'Auto: AI picks from the photo'], ['living', 'Indian living room'], ['entry', 'Entrance console'],
   ['dining', 'Dining table'], ['heritage', 'Rajasthani heritage home'], ['festive', 'Diwali / festive'],
   ['pooja', 'Pooja corner'], ['bedroom', 'Bedroom'], ['balcony', 'Balcony / sit-out'], ['office', 'Home office'],
 ];

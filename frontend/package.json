@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
     "jszip": "^3.10.2",
     "lucide-react": "^1.61.0",
     "react": "^19.3.1",
