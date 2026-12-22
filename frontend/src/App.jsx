@@ -68,13 +68,15 @@ function Studio({ status, onLogout }) {
     try {
       const r = await api(`/api/runs/${id}`);
       setRun(r);
+      if (r.status !== 'done') setErrors([]);  // the server answered again, so an old connection message goes away
       setResults(old => r.images.map(i => ({ ...i, approved: old.find(o => o.id === i.id)?.approved || false })));
       if (r.status === 'done') { setErrors(r.errors); setStep(4); }
       return r.status;
     } catch (e) {
-      if (/no longer/.test(e.message)) localStorage.removeItem(RUN_KEY);
-      setErrors([e.message]);
-      return 'done';
+      if (/no longer/.test(e.message)) { localStorage.removeItem(RUN_KEY); setErrors([e.message]); return 'done'; }
+      // The server may be restarting; the run is saved there, so keep checking.
+      setErrors(['Reconnecting to the server... Your images are safe and will appear here.']);
+      return 'running';
     }
   }, []);
   useEffect(() => {
@@ -215,7 +217,7 @@ function Studio({ status, onLogout }) {
             <h2>{run.waiting ? 'Google is making your images' : 'Creating your images'}</h2>
             <p>{run.speed === 'batch' ? 'Sent as one batch at half price. This usually takes a few minutes; Google allows up to 24 hours.' : 'Making the images one by one.'}</p>
             <strong>{run.finished} / {run.total} requests</strong><progress value={run.finished} max={run.total || 1} />
-            <small>You can close this page. The images are saved on this computer and show here when you come back.</small></section>}
+            <small>You can close this page. The images are saved on the server and show here when you come back.</small></section>}
 
           {step === 4 && <>
             <div className="section-top"><div><h2>Review & download</h2><p>{approved.length} approved of {results.length} created{run?.usd ? ` · cost ${inr(run.usd)}` : ''}</p></div><div className="review-btns">
