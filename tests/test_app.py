@@ -102,6 +102,11 @@ assert c.post("/api/auth/login", json={"username": "maison", "password": "bad"})
 assert c.post("/api/auth/login", json={"username": "maison", "password": "secret"}).status_code == 200
 assert c.get("/api/auth/me").json()["username"] == "maison"
 assert c.post("/api/runs", json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+os.environ.update(LOGIN_USERNAME="owner", LOGIN_PASSWORD="env-pass")  # the earlier studio's single account
+other = TestClient(main.app, base_url="http://localhost")
+assert other.post("/api/auth/login", json={"username": "owner", "password": "nope"}).status_code == 401
+assert other.post("/api/auth/login", json={"username": "owner", "password": "env-pass"}).status_code == 200
+assert other.get("/api/status").status_code == 200
 pid = c.post("/api/products", data={"sku": "Vase"}, files=[("files", ("a.jpg", jpeg(drawing(900)), "image/jpeg"))]).json()["id"]
 OPTION_A = dict(white=4, lifestyle=2, closeup=2, infographics=["callouts"], heading="Brass Vase",
                 points=["Solid brass", "Hand engraved", "Gift ready"])

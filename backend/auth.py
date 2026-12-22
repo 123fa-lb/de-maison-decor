@@ -1,6 +1,7 @@
 """Sign-in with the existing De Maison Decor accounts (MongoDB users, bcrypt, 7-day session cookie).
 Sessions are remembered in memory for a few minutes so every request and image does not wait for the database."""
 import hashlib
+import hmac
 import os
 import secrets
 import threading
@@ -26,7 +27,7 @@ REMEMBER = 300
 
 
 def secret():
-    key = os.getenv("JWT_SECRET", "")
+    key = os.getenv("JWT_SECRET") or os.getenv("JWT_SECRET_KEY") or ""
     if len(key) < 32:
         raise RuntimeError("JWT_SECRET must be set to a private random string of at least 32 characters")
     return key
@@ -46,13 +47,23 @@ def origin_ok(request):
 
 
 def cookie_options():
-    same_site = os.getenv("AUTH_COOKIE_SAMESITE", "lax").lower()
+    # On Render the site (Vercel) and the server (Render) have different addresses, which needs SameSite=None.
+    online = os.getenv("RENDER", "").lower() == "true"
+    same_site = os.getenv("AUTH_COOKIE_SAMESITE", "none" if online else "lax").lower()
     if same_site not in ("lax", "strict", "none"):
         raise RuntimeError("AUTH_COOKIE_SAMESITE must be lax, strict, or none")
-    secure = os.getenv("AUTH_COOKIE_SECURE", "false").lower() == "true"
+    secure = os.getenv("AUTH_COOKIE_SECURE", "true" if online else "false").lower() == "true"
     if same_site == "none" and not secure:
         raise RuntimeError("SameSite=None requires AUTH_COOKIE_SECURE=true (HTTPS)")
     return {"httponly": True, "secure": secure, "samesite": same_site, "path": "/"}
+
+
+def _env_account(username, password=None):
+    """The single account of the earlier studio (LOGIN_USERNAME / LOGIN_PASSWORD on Render) keeps working."""
+    name, word = os.getenv("LOGIN_USERNAME", ""), os.getenv("LOGIN_PASSWORD", "")
+    if not name or not word or not hmac.compare_digest(username.encode(), name.encode()):
+        return False
+    return password is None or hmac.compare_digest(password.encode(), word.encode())
 
 
 def _hash(jti):
@@ -80,7 +91,8 @@ def current_user(request):
         expiry = expiry.replace(tzinfo=timezone.utc)
     if expiry <= datetime.now(timezone.utc):
         return None
-    if not database().users.find_one({"username": payload["sub"], "active": True, "role": "client"}, {"_id": 1}):
+    if not _env_account(payload["sub"]) and not database().users.find_one(
+            {"username": payload["sub"], "active": True, "role": "client"}, {"_id": 1}):
         return None
     with _lock:
         _known[key] = (payload["sub"], min(now + REMEMBER, expiry.timestamp()))
@@ -108,9 +120,10 @@ async def login(request: Request):
         password = str(data.get("password", ""))
         if not username or not password:
             return error(400, "Username and password are required")
-        user = await run_in_threadpool(database().users.find_one, {"username": username, "active": True, "role": "client"})
-        if not user or not await run_in_threadpool(bcrypt.checkpw, password.encode(), user["password_hash"].encode()):
-            return error(401, "Invalid username or password")
+        if not _env_account(username, password):
+            user = await run_in_threadpool(database().users.find_one, {"username": username, "active": True, "role": "client"})
+            if not user or not await run_in_threadpool(bcrypt.checkpw, password.encode(), user["password_hash"].encode()):
+                return error(401, "Invalid username or password")
         now_utc = datetime.now(timezone.utc)
         expires = now_utc + timedelta(days=7)
         jti = secrets.token_urlsafe(32)
