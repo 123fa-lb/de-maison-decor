@@ -62,7 +62,7 @@ def status():
 @app.post("/api/products")
 def create_product(sku: str = Form("Product"), files: list[UploadFile] = File(...)):
     photos = []
-    for f in files[:6]:
+    for f in files[:12]:
         data = f.file.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise HTTPException(413, f"{f.filename} is larger than 25 MB.")
@@ -80,10 +80,12 @@ def create_product(sku: str = Form("Product"), files: list[UploadFile] = File(..
         except (OSError, Image.DecompressionBombError):
             raise HTTPException(422, f"{f.filename} is not a readable image.")
         im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-        photos.append(im)
+        out = BytesIO()  # kept small in memory: many photos can come at once
+        im.save(out, "JPEG", quality=95, subsampling=0)
+        photos.append(out.getvalue())
     pid, path = store.new_product(sku.strip()[:80] or "Product")
-    for i, im in enumerate(photos):
-        im.save(path / f"ref{i}.jpg", "JPEG", quality=95, subsampling=0)
+    for i, data in enumerate(photos):
+        (path / f"ref{i}.jpg").write_bytes(data)
         store.keep(pid, f"ref{i}.jpg")
     return {"id": pid}
 
@@ -113,13 +115,16 @@ class Item(BaseModel):
     unit: Literal["cm", "mm", "in"] = "cm"
 
 
+MANY = 99  # per type and SKU: not a limit for the seller, only a guard against a broken request
+
+
 class Plan(BaseModel):
-    white: int = Field(4, ge=0, le=5)
+    white: int = Field(4, ge=0, le=MANY)
     white_mode: Literal["ai", "free"] = "ai"
-    lifestyle: int = Field(2, ge=0, le=4)
-    closeup: int = Field(2, ge=0, le=4)
-    infographics: list[str] = Field(default_factory=list, max_length=2)
-    dimension: int = Field(0, ge=0, le=1)
+    lifestyle: int = Field(2, ge=0, le=MANY)
+    closeup: int = Field(2, ge=0, le=MANY)
+    infographics: list[str] = Field(default_factory=list, max_length=MANY)
+    dimension: int = Field(0, ge=0, le=MANY)
     scene: str = Field("auto", max_length=20)
     note: str = Field("", max_length=600)
     heading: str = Field("", max_length=70)
@@ -208,6 +213,7 @@ def redo(iid: str):
         try:
             new, usd = runs.redo(row)
             runs.replace(row["run"], row["id"], new["id"])
+            store.mark_old(row["id"])
         except local.LocalError as exc:
             raise HTTPException(422, {"message": str(exc), "stop": False})
         except gemini.AIError as exc:

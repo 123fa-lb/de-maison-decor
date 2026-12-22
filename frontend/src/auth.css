@@ -4,7 +4,7 @@
 .auth-form .brand{padding:0 0 40px}.auth-form form{display:grid;gap:16px}.auth-form h1{margin-bottom:6px}
 .auth-form input{font-size:16px!important;padding:12px 14px!important}.auth-form .primary{padding:13px;font-size:15px;margin-top:6px}.auth-form .error{margin:0}
 .auth-form label[for=ma-password]{margin-bottom:-10px}
-.auth-pass{position:relative}.auth-pass input{display:block;width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding-right:48px!important}.auth-pass input:hover{border-color:var(--line2)}
+.auth-pass{position:relative}.auth-pass input{display:block;width:100%;background:var(--field);border:1px solid var(--line);border-radius:10px;padding-right:48px!important}.auth-pass input:hover{border-color:var(--line2)}
 .auth-pass button{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:40px;height:40px;display:grid;place-items:center;border:0;background:none;color:var(--mute)}
 .auth-side{background:var(--card);display:flex;flex-direction:column;justify-content:center;gap:32px;padding:48px clamp(32px,6vw,88px)}
 .auth-side h2{font-size:clamp(28px,2.8vw,40px);font-weight:750;line-height:1.12;letter-spacing:-.035em;max-width:15em;text-wrap:balance}

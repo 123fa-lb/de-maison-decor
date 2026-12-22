@@ -1,11 +1,11 @@
 import { useEffect } from 'react';
 import { Check, ChevronLeft, ChevronRight, Download, RefreshCw, X } from 'lucide-react';
 import { download, titleOf } from './api';
-import Pic from './Pic';
+import Pic, { isBusy, Remaking } from './Pic';
 
 /** Full-size viewer. Arrow keys move between images, Esc closes. */
-export default function Preview({ images, index, onIndex, onClose, onApprove, onRedo, redoText, busy }) {
-  const image = images[index];
+export default function Preview({ images, index, onIndex, onClose, onApprove, onRedo, redoText, redos = {} }) {
+  const image = images[index], state = redos[image?.id], busy = isBusy(state);
   useEffect(() => {
     const key = e => {
       if (e.key === 'Escape') onClose();
@@ -19,11 +19,12 @@ export default function Preview({ images, index, onIndex, onClose, onApprove, on
   return <div className="overlay viewer" onClick={onClose}>
     <div className="viewer-box" onClick={e => e.stopPropagation()}>
       <div className="viewer-top"><div><strong>{titleOf(image.category)}</strong><small>{image.sku} · {image.label || `Image ${image.number}`} · {index + 1} of {images.length}</small>
+        {state?.is === 'fail' && <small className="warn">{state.text}</small>}
         {image.warning && <small className="warn">{image.warning}</small>}</div>
-        <button className="close-btn" onClick={onClose} aria-label="Close preview"><X size={20} /></button></div>
+        <button className="icon-btn" onClick={onClose} aria-label="Close preview"><X size={20} /></button></div>
       <div className="viewer-stage">
         <button className="nav-arrow" disabled={index === 0} onClick={() => onIndex(index - 1)} aria-label="Previous image"><ChevronLeft size={26} /></button>
-        <Pic key={image.id} className={busy ? 'busy' : ''} id={image.id} alt={`${image.sku} ${titleOf(image.category)}`} />
+        <div className="viewer-pic"><Pic key={image.id} id={image.id} alt={`${image.sku} ${titleOf(image.category)}`} /><Remaking state={state} /></div>
         <button className="nav-arrow" disabled={index === images.length - 1} onClick={() => onIndex(index + 1)} aria-label="Next image"><ChevronRight size={26} /></button>
       </div>
       <div className="viewer-actions">

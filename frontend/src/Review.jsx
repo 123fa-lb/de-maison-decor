@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Check, Download, Eye, RefreshCw, Search } from 'lucide-react';
 import { CATEGORIES, download, titleOf } from './api';
-import Pic from './Pic';
+import Pic, { isBusy, Remaking } from './Pic';
 import Preview from './Preview';
 
 /** Finished images, one group per SKU, so a hundred products can be checked one after the other. */
-export default function Review({ results, cost, redoing, redo, redoText, setApproved, exportZip, zipping, footer }) {
+export default function Review({ results, cost, redos, redo, redoText, setApproved, exportZip, zipping, footer }) {
   const [filter, setFilter] = useState('all'), [query, setQuery] = useState(''), [view, setView] = useState('');
   const approved = results.filter(r => r.approved).length;
   const { groups, shown } = useMemo(() => {
@@ -43,13 +43,13 @@ export default function Review({ results, cost, redoing, redo, redoText, setAppr
         <div className="section-top"><div><h3>{sku}</h3><p>{done} of {rows.length} approved</p></div>
           <button className={`approve ${done === rows.length ? 'approved' : ''}`} style={{ flex: 'none', padding: '8px 14px' }} disabled={done === rows.length}
             onClick={() => setApproved(rows.map(r => r.id), true)}><Check size={15} /> {done === rows.length ? 'SKU approved' : 'Approve this SKU'}</button></div>
-        <div className="gallery">{rows.map(r => <div className={`image-card ${r.approved ? 'is-ok' : ''} ${redoing === r.id ? 'busy' : ''}`} key={r.id}>
-          <div className="image-box"><button onClick={() => setView(r.id)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button>
-            {redoing === r.id && <div className="remaking"><span className="spinner" />Making again...</div>}</div>
-          <div className="image-details"><div><strong>{titleOf(r.category)}</strong><small>{r.label || `Image ${r.number}`}</small>{r.warning && <small className="warn">{r.warning}</small>}</div>
+        <div className="gallery">{rows.map(r => <div className={`image-card ${r.approved ? 'is-ok' : ''}`} key={r.id}>
+          <div className="image-box"><button onClick={() => setView(r.id)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button><Remaking state={redos[r.id]} /></div>
+          <div className="image-details"><div><strong>{titleOf(r.category)}</strong><small>{r.label || `Image ${r.number}`}</small>{r.warning && <small className="warn">{r.warning}</small>}
+            {redos[r.id]?.is === 'fail' && <small className="warn">{redos[r.id].text}</small>}</div>
             <div className="acts">
               <button className={`approve ${r.approved ? 'approved' : ''}`} onClick={() => setApproved([r.id], !r.approved)}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button>
-              <button className="icon-btn" disabled={!!redoing} onClick={() => redo(r)} aria-label="Make again" title={`Make again ${redoText(r)}`}><RefreshCw size={15} /></button>
+              <button className="icon-btn" disabled={isBusy(redos[r.id])} onClick={() => redo(r)} aria-label="Make again" title={`Make again ${redoText(r)}`}><RefreshCw size={15} /></button>
               <button className="icon-btn" onClick={() => setView(r.id)} aria-label="Preview" title="Preview"><Eye size={15} /></button>
               <button className="icon-btn" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div></div>)}</div>
       </section>;
@@ -57,6 +57,6 @@ export default function Review({ results, cost, redoing, redo, redoText, setAppr
     {!shown.length && <div className="notice">{!results.length ? 'No images were created.' : filter === 'left' ? 'Everything here is approved.' : 'Nothing matches. Try another filter or SKU.'}</div>}
     <div className="toolbar">{footer}</div>
     {at >= 0 && <Preview images={shown} index={at} onIndex={i => setView(shown[i].id)} onClose={() => setView('')} onApprove={approveOpen}
-      onRedo={async r => { const id = await redo(r); if (id) setView(v => v === r.id ? id : v); }} redoText={redoText} busy={!!redoing} />}
+      onRedo={async r => { const id = await redo(r); if (id) setView(v => v === r.id ? id : v); }} redoText={redoText} redos={redos} />}
   </>;
 }

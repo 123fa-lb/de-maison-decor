@@ -70,9 +70,12 @@ def tasks_for(pid, sku, plan, settings):
             for n in range(1, plan["white"] + 1):
                 add("free_white", "white", number=n, size="")
         else:
-            add("white_sheet", "white", count=min(4, plan["white"]), size=q["white"])
-            if plan["white"] == 5:  # the fifth view (back) is its own request
-                add("white_single", "white", number=5, size=q["single"])
+            for start in range(0, plan["white"], 4):
+                left = plan["white"] - start
+                if start and left == 1:  # one view over: its own request
+                    add("white_single", "white", number=start + 1, size=q["single"])
+                else:
+                    add("white_sheet", "white", start=start, count=min(4, left), size=q["white"])
     panels = ([{"kind": "lifestyle", "number": n} for n in range(1, plan["lifestyle"] + 1)] +
               [{"kind": "closeup", "number": n} for n in range(1, plan["closeup"] + 1)])
     extra_life = plan["lifestyle"]
@@ -85,10 +88,10 @@ def tasks_for(pid, sku, plan, settings):
             extra_life += 1
             group.append({"kind": "lifestyle", "number": extra_life, "extra": True})
         add("scene_sheet", "scenes", panels=group, size=q["scenes"])
-    for template in plan["infographics"]:
-        add("infographic", "infographic", template=template, size=q["infographic"])
-    if plan["dimension"]:
-        add("dimension", "dimension", size="")
+    for n, template in enumerate(plan["infographics"], 1):
+        add("infographic", "infographic", number=n, template=template, size=q["infographic"])
+    for n in range(1, plan["dimension"] + 1):
+        add("dimension", "dimension", number=n, size="")
     return out
 
 
@@ -109,7 +112,7 @@ def prompt(task):
     p = task["plan"]
     dims = size_text(p["items"])
     if task["kind"] == "white_sheet":
-        return prompts.white_sheet(p["retouch"], p["note"])
+        return prompts.white_sheet(p["retouch"], p["note"], task.get("start", 0))
     if task["kind"] == "white_single":
         return prompts.white_single(task["number"] - 1, p["retouch"], p["note"], task.get("master", False))
     if task["kind"] == "scene_sheet":
@@ -141,12 +144,12 @@ def finish(task, picture, rid):
     made = []  # (image, category, number, label, warning, spec)
     kind = task["kind"]
     if kind == "white_sheet":
-        for i, (panel, touching) in enumerate(local.split_sheet(picture)[:task["count"]]):
+        for i, (panel, touching) in enumerate(local.split_sheet(picture)[:task["count"]], task.get("start", 0)):
             try:
                 img = local.finish_white(panel)
             except local.LocalError:
                 continue
-            made.append((img, "white", i + 1, prompts.ANGLES[i][0],
+            made.append((img, "white", i + 1, prompts.ANGLES[i % len(prompts.ANGLES)][0],
                          "Product may be cut at the edge. Check before approving." if touching else "",
                          _spec(task, kind="white_single", number=i + 1)))
     elif kind == "white_single":
@@ -163,9 +166,9 @@ def finish(task, picture, rid):
                      _spec(task, kind="single", panel=pn)))
     elif kind == "infographic":
         name = prompts.TEMPLATES[task["template"]]["name"]
-        made.append((local.to_square(picture), "infographic", 1, name, "Check the spelling before approving.",
-                     _spec(task, kind="infographic")))
-    if made and (kind == "white_sheet" or (kind == "white_single" and task["number"] == 1)):
+        made.append((local.to_square(picture), "infographic", task.get("number", 1), name, "Check the spelling before approving.",
+                     _spec(task, kind="infographic", number=task.get("number", 1))))
+    if made and ((kind == "white_sheet" and not task.get("start")) or (kind == "white_single" and task["number"] == 1)):
         made[0][0].save(path / "master.jpg", "JPEG", quality=95, subsampling=0)
         store.keep(task["product"], "master.jpg")
     return [store.save_image(img, rid, task["product"], task["sku"], cat, n, label, warn, spec)
@@ -181,6 +184,20 @@ def _angled(pid, items):
         except local.LocalError:
             pass
     return layouts.angled(_cutout(pid, "ref0.jpg"), items)
+
+
+def _variant(items, style, n):
+    """A second dimension image is not a copy: it shows the other unit (cm / inch), and for a set the other style too."""
+    if n % 2 == 0:
+        def other(i):
+            to, by = ("cm", 2.54) if i.get("unit") == "in" else ("in", 1 / 25.4 if i.get("unit") == "mm" else 1 / 2.54)
+            sizes = {k: str(round(layouts.number(i.get(k)) * by, 1) or 0.1) for k in ("length", "breadth", "height", "diameter")
+                     if layouts.number(i.get(k))}
+            return dict(i, unit=to, **sizes)
+        items = [other(i) for i in items]
+    if (n - 1) // 2 % 2:
+        style = "upright" if style == "angled" else "angled"
+    return items, style
 
 
 def _cutout(pid, name=None):
@@ -216,11 +233,13 @@ def local_task(task, rid):
     items = [i for i in p["items"] if any(layouts.number(i.get(k)) for k in ("length", "breadth", "height", "diameter"))]
     if not items:
         raise local.LocalError("Enter the product measurements first.")
-    if len(items) > 1 and p.get("dim_style", "angled") == "angled":
+    n = task.get("number", 1)
+    items, style = _variant(items, p.get("dim_style", "angled"), n)
+    if len(items) > 1 and style == "angled":
         img = _angled(task["product"], items)
     else:
         img = layouts.dimension(_cutout(task["product"]), items, p["title"])
-    return [store.save_image(img, rid, task["product"], task["sku"], "dimension", 1, "", "", _spec(task, kind="dimension"))]
+    return [store.save_image(img, rid, task["product"], task["sku"], "dimension", n, "", "", _spec(task, kind="dimension", number=n))]
 
 
 # ---------------------------------------------------------------- running

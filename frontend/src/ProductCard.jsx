@@ -6,13 +6,10 @@ import { Counts, fillTypes, InfographicTypes } from './Controls';
 const blankItem = () => ({ id: crypto.randomUUID(), name: '', length: '', breadth: '', height: '', diameter: '', unit: 'cm' });
 const SHORT = { white: 'white', lifestyle: 'lifestyle', closeup: 'close-up', infographic: 'infographic', dimension: 'dimension' };
 export const countOf = (p, k) => k === 'infographic' ? p.templates.length : p.counts[k];
-const maxOf = Object.fromEntries(CATEGORIES.map(c => [c.key, c.max]));
 
-/** One more or one less image of a type. from: the count shown on screen. */
-export function step(p, k, from, delta, templates) {
-  const n = Math.max(0, Math.min(maxOf[k], from + delta));
-  return k === 'infographic' ? { templates: fillTypes(p.templates, n, templates) } : { counts: { ...p.counts, [k]: n } };
-}
+/** The change that gives a SKU n images of a type. */
+export const withCount = (p, k, n, templates) =>
+  k === 'infographic' ? { templates: fillTypes(p.templates, n, templates) } : { counts: { ...p.counts, [k]: n } };
 
 function Thumb({ file }) {
   const [url, setUrl] = useState('');
@@ -63,7 +60,7 @@ function Editor({ p, patch, copyText, many, templates, whiteMax }) {
         onClick={() => patch({ counts: pk.counts, templates: fillTypes(p.templates, pk.infographics, templates) })}>
         {pk.name}: {Object.values(pk.counts).reduce((a, b) => a + b, 0) + pk.infographics} images</button>)}</span></h3>
       <div className="thumbs">{p.files.map((f, i) => <Thumb key={i} file={f} />)}</div>
-      <Counts value={k => countOf(p, k)} max={k => k === 'white' ? whiteMax : maxOf[k]} onStep={(k, d) => patch(step(p, k, countOf(p, k), d, templates))} />
+      <Counts value={k => countOf(p, k)} max={k => k === 'white' ? whiteMax : undefined} onSet={(k, n) => patch(withCount(p, k, n, templates))} />
     </div>
 
     {imageCount(p) > p.counts.dimension && <div className="group two">
@@ -79,7 +76,7 @@ function Editor({ p, patch, copyText, many, templates, whiteMax }) {
       <label className="check"><input type="checkbox" checked={ai} onChange={e => patch({ autoText: e.target.checked })} /> Let AI write the text I leave empty (same price)</label>
       <div className="two">
         <label className="field">Heading{ai && ' (optional)'}<input maxLength={70} value={p.heading} onChange={e => patch({ heading: e.target.value })} placeholder="e.g. Brass Finish Table Clock" /></label>
-        <label className="field">Points, one per line{ai && !n ? ' (optional)' : range && <span className={n < range[0] || n > range[1] ? 'warn' : ''}> ({n} written, needs {range[0]} to {range[1]})</span>}
+        <label className="field">Points, one per line{ai && !n ? ' (optional)' : range && <span className={n < range[0] || n > range[1] ? 'warn' : ''}> ({n} written, needs {range[0] === range[1] ? range[0] : `${range[0]} to ${range[1]}`})</span>}
           <textarea value={p.features} onChange={e => patch({ features: e.target.value })} placeholder={chosen[0]?.hint || 'One point per line'} /></label>
       </div>
     </div>}

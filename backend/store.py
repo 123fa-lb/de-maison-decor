@@ -126,6 +126,11 @@ def image_row(iid):
     return row
 
 
+def mark_old(iid):
+    """The image was made again. It is kept, and shown as the old version."""
+    _col("images").update_one({"_id": iid}, {"$set": {"old": True}})
+
+
 def images(ids):
     found = {r["_id"]: public(r) for r in _col("images").find({"_id": {"$in": list(ids)}})}
     return [found[i] for i in ids if i in found]

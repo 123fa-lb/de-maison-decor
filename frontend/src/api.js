@@ -1,9 +1,10 @@
+export const MOST = 99;  // images of one type for one SKU; the server has the same guard
 export const CATEGORIES = [
-  { key: 'white', title: 'White background', max: 5 },
-  { key: 'lifestyle', title: 'Lifestyle', max: 4 },
-  { key: 'closeup', title: 'Close-up', max: 4 },
-  { key: 'infographic', title: 'Infographic', max: 2 },
-  { key: 'dimension', title: 'Dimension (free)', max: 1 },
+  { key: 'white', title: 'White background' },
+  { key: 'lifestyle', title: 'Lifestyle' },
+  { key: 'closeup', title: 'Close-up' },
+  { key: 'infographic', title: 'Infographic' },
+  { key: 'dimension', title: 'Dimension' },
 ];
 const TITLES = { scenes: 'Lifestyle and close-up' };
 export const titleOf = key => TITLES[key] || CATEGORIES.find(c => c.key === key)?.title || key;
@@ -93,8 +94,7 @@ export function planOf(p, settings) {
 export function requestsFor(p, settings, status) {
   const q = status.quality[settings.quality], out = [], c = p.counts;
   if (c.white && settings.whiteMode === 'ai') {
-    out.push({ category: 'white', size: q.white });
-    if (c.white === 5) out.push({ category: 'white', size: q.single });
+    for (let i = 0; i < c.white; i += 4) out.push({ category: 'white', size: i && c.white - i === 1 ? q.single : q.white });
   }
   const panels = c.lifestyle + c.closeup;
   for (let i = 0; i < panels; i += 4)

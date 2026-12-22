@@ -209,6 +209,23 @@ seen.clear()
 s = run(dict(OPTION_A, white=5, lifestyle=4, infographics=["callouts", "benefits"]))
 assert len(seen[0][1]) == 6 and len([i for i in s["images"] if "Extra" not in i["label"]]) == 13, s["images"]
 
+# any number of images: 9 white, 9 lifestyle, 11 infographics, 2 dimension images
+seen.clear()
+size = [dict(length="25.4", height="10", unit="cm")]
+s = run(dict(OPTION_A, white=9, lifestyle=9, closeup=0, infographics=(list(main.prompts.TEMPLATES) + ["callouts"]), dimension=2,
+             items=size, points=["One", "Two", "Three"]))
+asked = [i for i in s["images"] if "Extra" not in i["label"]]
+got = {k: sorted(i["number"] for i in asked if i["category"] == k) for k in ("white", "lifestyle", "infographic", "dimension")}
+assert got == dict(white=list(range(1, 10)), lifestyle=list(range(1, 10)), infographic=list(range(1, 12)), dimension=[1, 2]), got
+assert s["total"] == s["made"] == 31, s["total"]
+assert len(seen[0][1]) == 3 + 3 + 11, "9 white = 2 sheets + 1; 9 lifestyle = 2 sheets + 1"
+assert len({i["label"] for i in asked if i["category"] == "white"}) == 9, "nine different angles"
+assert main.runs._variant(size, "angled", 2)[0][0] == dict(length="10.0", height="3.9", unit="in")
+dim = next(i for i in asked if i["category"] == "dimension" and i["number"] == 2)
+again = c.post(f"/api/images/{dim['id']}/redo").json()["image"]
+listed = {i["id"]: i for i in c.get("/api/images?limit=500").json()}
+assert again["number"] == 2 and listed[dim["id"]]["old"] and "old" not in listed[again["id"]], "the old version is kept and marked"
+
 # the server's disk is wiped on restart: product photos and images come back from the database
 shutil.rmtree(store.DATA / "products")
 shutil.rmtree(store.DATA / "cache", ignore_errors=True)

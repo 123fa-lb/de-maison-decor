@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { AlertCircle, ArrowLeft, BarChart3, Check, Clock, Download, FileArchive, FolderOpen, ImagePlus, Images, KeyRound,
   LogOut, RefreshCw, Search, Sparkles, UploadCloud, X } from 'lucide-react';
-import { api, CATEGORIES, clean, imageBlob, imageCount, ORDER, planOf, points, post, price, QUALITY, requestsFor, rupees, saveBlob, SCENES, titleOf } from './api';
+import { api, CATEGORIES, clean, imageBlob, imageCount, MOST, ORDER, planOf, points, post, price, QUALITY, requestsFor, rupees, saveBlob, SCENES, titleOf } from './api';
 import AuthGate from './AuthGate';
-import { Counts, fillTypes, InfographicTypes, Segmented } from './Controls';
+import { Counts, InfographicTypes, Segmented } from './Controls';
 import { fromDrop, fromZip, toProducts } from './importer';
-import ProductCard, { countOf, step as stepCount } from './ProductCard';
+import ProductCard, { countOf, withCount } from './ProductCard';
 import { History, Usage } from './Pages';
+import { isBusy } from './Pic';
 import Review from './Review';
 import { readSizeSheet, saveSizeSheet } from './sizes';
 
@@ -19,6 +20,7 @@ const PAGES = {
 const STEPS = ['Upload', 'Choose images', 'Creating', 'Check and download'];
 const RUN_KEY = 'studio-run', OK_KEY = 'studio-approved';
 const MAX_SKUS = 200;  // the server takes this many in one order
+const REDO_AT_ONCE = 2;  // more wait in line, so the small server does not run out of memory
 const ZIP_IMAGES = 200;  // a bigger download is split, so the browser does not run out of memory
 
 const SPEED = [['batch', 'Half price', 'Usually ready in 5 to 20 minutes, at most 24 hours.'], ['instant', 'Instant', 'Full price, images start coming straight away.']];
@@ -73,13 +75,13 @@ const fit = (p, mode) => mode === 'free' && p.counts.white > p.files.length ? { 
 const savedApprovals = () => { try { return new Set(JSON.parse(localStorage.getItem(OK_KEY)) || []); } catch { return new Set(); } };
 
 function Studio({ status, onLogout }) {
-  const single = useRef(null), folder = useRef(null), zip = useRef(null), sheet = useRef(null);
+  const single = useRef(null), folder = useRef(null), zip = useRef(null), sheet = useRef(null), redoLine = useRef({ active: 0, waiting: [] });
   const [page, setPage] = useState('create'), [step, setStep] = useState(1);
   const [products, setProducts] = useState([]), [made, setMade] = useState([]), [run, setRun] = useState(null);
   const [okIds, setOkIds] = useState(savedApprovals);
   const [settings, setSettings] = useState({ quality: 'balanced', speed: 'batch', whiteMode: status.ai_ready ? 'ai' : 'free', retouch: true });
   const [query, setQuery] = useState(''), [show, setShow] = useState('all'), [open, setOpen] = useState(''), [dragging, setDragging] = useState(false);
-  const [sending, setSending] = useState(null), [redoing, setRedoing] = useState(''), [confirm, setConfirm] = useState(false);
+  const [sending, setSending] = useState(null), [redos, setRedos] = useState({}), [swaps, setSwaps] = useState({}), [confirm, setConfirm] = useState(false);
   const [zipping, setZipping] = useState(''), [errors, setErrors] = useState([]), [note, setNote] = useState('');
   const batch = settings.speed === 'batch', many = products.length > 1;
 
@@ -233,16 +235,25 @@ function Studio({ status, onLogout }) {
     }
     setSending(null);
   }
-  /** Makes one image again and gives the new image's id. */
+  /** Makes one image again and gives the new image's id. Several can be asked for; the page can be changed meanwhile. */
   async function redo(item) {
-    setRedoing(item.id); setErrors([]);
+    if (isBusy(redos[item.id])) return '';
+    const mark = state => setRedos(old => ({ ...old, [item.id]: state }));
+    const line = redoLine.current;
+    mark({ is: 'wait' });
+    if (line.active >= REDO_AT_ONCE) await new Promise(go => line.waiting.push(go));
+    else line.active += 1;
+    mark({ is: 'make' });
     let id = '';
     try {
       const { image } = await post(`/api/images/${item.id}/redo`, {});
       id = image.id;
       setMade(old => old.map(r => r.id === item.id ? image : r));
-    } catch (e) { setErrors([e.message]); }
-    setRedoing('');
+      setSwaps(old => ({ ...old, [item.id]: image }));
+      mark(undefined);
+    } catch (e) { mark({ is: 'fail', text: e.message }); }
+    const next = line.waiting.shift();
+    if (next) next(); else line.active -= 1;
     return id;
   }
   const setApproved = (ids, on) => setOkIds(old => { const next = new Set(old); ids.forEach(i => on ? next.add(i) : next.delete(i)); return next; });
@@ -291,7 +302,7 @@ function Studio({ status, onLogout }) {
         <div className="heading"><h1>{PAGES[page][0]}</h1><p>{PAGES[page][1]}</p></div>
         {status.demo && <div className="banner"><AlertCircle size={17} /> Demo mode: AI images are placeholders and nothing is charged.</div>}
         {!status.ai_ready && <div className="banner"><KeyRound size={17} /><span>The AI key is not set on the server yet. Only free white background and dimension images work until the admin adds it.</span></div>}
-        {page === 'history' && <History />}
+        {page === 'history' && <History redo={redo} redos={redos} swaps={swaps} redoText={redoText} />}
         {page === 'usage' && <Usage status={status} />}
         {page === 'create' && <>
           <div className="stepbar">{STEPS.map((s, i) => <span key={s} className={step > i ? 'on' : ''} aria-current={step === i + 1 ? 'step' : undefined}>{s}</span>)}</div>
@@ -322,10 +333,10 @@ function Studio({ status, onLogout }) {
 
             {many && <section className="panel">
               <div className="panel-top"><h2>Images for every SKU</h2><p>Changes all {ticked.length} ticked SKUs. Open one below to make it different.</p></div>
-              <Counts value={k => shared(p => countOf(p, k))} onStep={(k, d) => ticked.length && patchAll(p => stepCount(p, k, countOf(ticked[0].p, k), d, status.templates))} />
+              <Counts value={k => shared(p => countOf(p, k))} from={k => ticked.length ? countOf(ticked[0].p, k) : 0} onSet={(k, n) => patchAll(p => withCount(p, k, n, status.templates))} />
               {anyInfographic && <div className="stack after"><h3>Infographic type</h3>
-                <InfographicTypes chosen={sameTypes ? sameTypes.split(',') : []} templates={status.templates}
-                  onChange={t => patchAll(p => ({ templates: fillTypes([...new Set([...t, ...p.templates])], p.templates.length, status.templates) }))} /></div>}
+                <InfographicTypes chosen={sameTypes ? sameTypes.split(',') : []} mixed={!sameTypes} templates={status.templates}
+                  onChange={t => patchAll(p => p.templates.length ? { templates: t } : {})} /></div>}
               {(anyLifestyle || anySize) && <div className="two after">
                 {anyLifestyle && <label className="field">Lifestyle background<select value={scene ?? ''} onChange={e => patchAll(() => ({ scene: e.target.value }))}>
                   {scene === null && <option value="" disabled>Different per SKU</option>}{SCENES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>}
@@ -345,7 +356,7 @@ function Studio({ status, onLogout }) {
               <label className="search"><Search size={16} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Find a SKU" aria-label="Find a SKU" /></label></div>}
             {note && <div className="notice" role="status" style={{ margin: '0 0 10px' }}><Check size={17} /> {note}</div>}
             <div className="sku-list" style={many ? undefined : { marginTop: 16 }}>{visible.map(({ p, usd, issue }) => <ProductCard key={p.key} p={p} templates={status.templates} many={many}
-              open={open === p.key} onOpen={() => setOpen(open === p.key ? '' : p.key)} issue={issue} cost={inr(usd)} whiteMax={settings.whiteMode === 'free' ? Math.min(5, p.files.length) : 5}
+              open={open === p.key} onOpen={() => setOpen(open === p.key ? '' : p.key)} issue={issue} cost={inr(usd)} whiteMax={settings.whiteMode === 'free' ? p.files.length : MOST}
               patch={d => patch(p.key, d)} copyText={() => copyInfographic(p)} />)}
               {!visible.length && <div className="notice" style={{ margin: 0 }}>{show === 'need' && !query ? 'Every SKU is ready.' : 'No SKU matches.'}</div>}</div>
             <div className="action-bar">{problems}
@@ -354,7 +365,7 @@ function Studio({ status, onLogout }) {
 
           {step === 3 && run && <Progress run={run} />}
 
-          {step === 4 && <Review results={results} cost={run?.usd ? inr(run.usd) : ''} redoing={redoing} redo={redo} redoText={redoText} setApproved={setApproved}
+          {step === 4 && <Review results={results} cost={run?.usd ? inr(run.usd) : ''} redos={redos} redo={redo} redoText={redoText} setApproved={setApproved}
             exportZip={exportZip} zipping={zipping} footer={<>
               {products.length > 0 && <button className="secondary" onClick={() => setStep(2)}><ArrowLeft size={16} /> Back to settings</button>}
               <button className="secondary" onClick={startOver}><ImagePlus size={16} /> New products</button></>} />}

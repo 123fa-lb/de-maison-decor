@@ -50,6 +50,13 @@ ANGLES = [
     ("side", "true side profile, camera moved 90 degrees, at product height"),
     ("high angle", "high-angle view looking down at about 50 degrees, showing the top and inside"),
     ("back", "straight back view at product height"),
+    ("three-quarter left", "three-quarter view, camera moved about 40 degrees to the left and slightly above"),
+    ("other side", "true side profile from the opposite side, camera moved 90 degrees to the left, at product height"),
+    ("back three-quarter", "back three-quarter view, camera moved about 140 degrees to the right and slightly above"),
+    ("top", "straight down from above, looking at the top"),
+    ("low angle", "low-angle front view, camera a little below the product's middle, looking slightly up"),
+    ("raised front", "front view with the camera raised about 25 degrees"),
+    ("slight turn", "product turned about 20 degrees to the right, camera at product height"),
 ]
 
 SCENES = {
@@ -90,6 +97,10 @@ AUTO_SHOTS = [
     "a second fitting place, clearly different in surface, wall colour, camera angle and time of day",
     "a small real-life Indian moment that suits it (evening tea, guests coming, a festive evening), without people",
     "another fitting corner, seen from a new angle and a little further back",
+    "a different room of the same home, with another wall colour and surface",
+    "an early-morning view near a window, seen from the side",
+    "a calm evening view with warm lamps, seen from slightly above",
+    "a wider view that shows more of the room, the product still the clear hero",
 ]
 CLOSEUP_LOOK = ("CLOSE-UP LOOK: tight studio detail shot on seamless pure white, camera close and slightly above, soft even light, "
                 "100mm macro, crisp focus. The product fills the frame and runs off the edges on purpose, like a premium "
@@ -104,7 +115,20 @@ CLOSEUPS = [
      "the handles or bodies, their pattern and finish clear"),
     ("the finest craftsmanship (joint, engraving, rim or motif)", "the finest craftsmanship detail"),
     ("the edge and material thickness, from a low angle", "the edges and thickness, from a low angle"),
+    ("the base or lower part and how it stands", "the lower ends of the pieces"),
+    ("the top, opening or upper part, from above", "all the pieces from above, their outlines clear"),
+    ("the surface texture alone, very close", "the surface texture of one piece, very close"),
+    ("the side outline and curve", "the side outlines and curves"),
 ]
+# Any number of photos can be ordered. When the lists above are used up they start again, seen in a new way.
+AGAIN = ["camera moved clearly to the left", "camera moved clearly to the right", "camera higher, looking down",
+         "camera lower and closer"]
+
+
+def _again(n, choices):
+    """n: which photo of its kind (0 = first); choices: how many different ones there are before they repeat."""
+    turn = n // choices
+    return f" A new composition, different from the earlier photos: {AGAIN[(turn - 1) % len(AGAIN)]}." if turn else ""
 
 # Infographic templates. "structure" is shown to the seller in the app; "layout" is what the model is told.
 TEMPLATES = {
@@ -175,9 +199,9 @@ def _base(retouch):
     return FIDELITY + STRAIGHTEN + (RETOUCH if retouch else "")
 
 
-def white_sheet(retouch, note):
+def white_sheet(retouch, note, start=0):
     cells = ["top-left", "top-right", "bottom-left", "bottom-right"]
-    panels = "\n".join(f"- {c}: {ANGLES[i][1]}" for i, c in enumerate(cells))
+    panels = "\n".join(f"- {c}: {ANGLES[(start + i) % len(ANGLES)][1]}" for i, c in enumerate(cells))
     return ("Create ONE square contact sheet of four studio photographs of the attached product, in a clean 2 x 2 "
             "arrangement of four equal squares on one continuous pure white background.\n" + panels +
             "\nEach view is centred in its own quarter with a generous empty white margin, so nothing touches or "
@@ -197,9 +221,9 @@ def panel_text(panel, scene):
     n = panel["number"] - 1
     if panel["kind"] == "lifestyle":
         place = SCENES.get(scene) or AUTO_SHOTS[n % len(AUTO_SHOTS)]
-        return f"LIFESTYLE photo: {place}."
+        return f"LIFESTYLE photo: {place}." + _again(n, 4 if scene in SCENES else len(AUTO_SHOTS))
     one, many = CLOSEUPS[n % len(CLOSEUPS)]
-    return f"CLOSE-UP photo of {one}. If it is a set: {many}."
+    return f"CLOSE-UP photo of {one}. If it is a set: {many}." + _again(n, len(CLOSEUPS))
 
 
 def _rules(panels, scene):
