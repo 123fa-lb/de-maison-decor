@@ -55,6 +55,7 @@ function Editor({ p, patch, copyText, many, templates, whiteMax }) {
   const range = chosen.length ? [Math.max(...chosen.map(t => t.points[0])), Math.min(...chosen.map(t => t.points[1]))] : null;
   const n = points(p).length, ai = p.autoText !== false;
   return <div className="editor">
+    {!many && <label className="field">Product name or SKU<input maxLength={80} value={p.sku} onChange={e => patch({ sku: e.target.value, serverId: '' })} placeholder="e.g. Brass Table Clock" /></label>}
     <div className="group">
       <h3>Photos and images <span className="chosen-row">{PACKAGES.map(pk => <button className="pill" key={pk.name}
         onClick={() => patch({ counts: pk.counts, templates: fillTypes(p.templates, pk.infographics, templates) })}>

@@ -81,7 +81,7 @@ function Studio({ status, onLogout }) {
   const [okIds, setOkIds] = useState(savedApprovals);
   const [settings, setSettings] = useState({ quality: 'balanced', speed: 'batch', whiteMode: status.ai_ready ? 'ai' : 'free', retouch: true });
   const [query, setQuery] = useState(''), [show, setShow] = useState('all'), [open, setOpen] = useState(''), [dragging, setDragging] = useState(false);
-  const [sending, setSending] = useState(null), [redos, setRedos] = useState({}), [swaps, setSwaps] = useState({}), [confirm, setConfirm] = useState(false);
+  const [sending, setSending] = useState(null), [redos, setRedos] = useState({}), [confirm, setConfirm] = useState(false);
   const [zipping, setZipping] = useState(''), [errors, setErrors] = useState([]), [note, setNote] = useState('');
   const batch = settings.speed === 'batch', many = products.length > 1;
 
@@ -249,7 +249,6 @@ function Studio({ status, onLogout }) {
       const { image } = await post(`/api/images/${item.id}/redo`, {});
       id = image.id;
       setMade(old => old.map(r => r.id === item.id ? image : r));
-      setSwaps(old => ({ ...old, [item.id]: image }));
       mark(undefined);
     } catch (e) { mark({ is: 'fail', text: e.message }); }
     const next = line.waiting.shift();
@@ -302,7 +301,7 @@ function Studio({ status, onLogout }) {
         <div className="heading"><h1>{PAGES[page][0]}</h1><p>{PAGES[page][1]}</p></div>
         {status.demo && <div className="banner"><AlertCircle size={17} /> Demo mode: AI images are placeholders and nothing is charged.</div>}
         {!status.ai_ready && <div className="banner"><KeyRound size={17} /><span>The AI key is not set on the server yet. Only free white background and dimension images work until the admin adds it.</span></div>}
-        {page === 'history' && <History redo={redo} redos={redos} swaps={swaps} redoText={redoText} />}
+        {page === 'history' && <History />}
         {page === 'usage' && <Usage status={status} />}
         {page === 'create' && <>
           <div className="stepbar">{STEPS.map((s, i) => <span key={s} className={step > i ? 'on' : ''} aria-current={step === i + 1 ? 'step' : undefined}>{s}</span>)}</div>

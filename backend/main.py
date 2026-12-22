@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field  # noqa: E402
 from . import auth, gemini, local_tools as local, prompts, runs, store  # noqa: E402
 
 app = FastAPI(title="Product Studio", docs_url=None, redoc_url=None, openapi_url=None)
-USD_INR = float(os.getenv("USD_INR", "90"))
 MAX_BYTES = 25 * 1024 * 1024
 _product_locks, _guard = {}, threading.Lock()
 log = logging.getLogger("studio")
@@ -52,7 +51,7 @@ def health():
 def status():
     return {"ai_ready": gemini.demo_mode() or bool(gemini.api_key()), "demo": gemini.demo_mode(),
             "prices": gemini.IMAGE_PRICE, "batch_factor": gemini.BATCH, "input_per_m": gemini.INPUT_PER_M,
-            "quality": runs.QUALITY, "redo_size": runs.REDO_SIZE, "max_refs": runs.MAX_REFS, "usd_inr": USD_INR,
+            "quality": runs.QUALITY, "redo_size": runs.REDO_SIZE, "max_refs": runs.MAX_REFS, "usd_inr": store.USD_INR,
             "keep_days": store.KEEP_DAYS, "templates": [dict(key=k, name=t["name"], structure=t["structure"], hint=t["hint"],
                                                              points=t["points"]) for k, t in prompts.TEMPLATES.items()]}
 
@@ -240,6 +239,18 @@ def image(iid: str, thumb: int = 0):
 @app.get("/api/usage")
 def usage():
     return store.usage()
+
+
+class Credit(BaseModel):
+    amount: float = Field(ge=0, le=10_000_000, allow_inf_nan=False)
+    how: Literal["add", "set"]
+
+
+@app.post("/api/credits")
+def change_credits(body: Credit):
+    """Only a note of the balance in the AI account; no money moves here."""
+    (store.add_credits if body.how == "add" else store.set_credits)(round(body.amount, 2))
+    return store.credits()
 
 
 dist = ROOT / "frontend" / "dist"

@@ -13,12 +13,14 @@ from pathlib import Path
 
 from bson.binary import Binary
 from PIL import Image
+from pymongo import ReturnDocument
 
 from .db import database
 
 DATA = Path(os.getenv("DATA_DIR") or Path(__file__).resolve().parents[1] / "data")
 KEEP_DAYS = int(os.getenv("KEEP_DAYS", "30"))
 THUMB = 520
+USD_INR = float(os.getenv("USD_INR", "90"))
 
 
 def _until():
@@ -176,15 +178,35 @@ def running_runs():
 # ------------------------------------------------------------------ cost report
 
 def record(sku, category, images, ok, paid, usd, batch=False):
-    _col("usage").insert_one(dict(created=time.time(), sku=sku, category=category, images=images, ok=int(ok),
-                                  paid=paid, usd=usd, batch=int(batch)))
+    row = dict(created=time.time(), sku=sku, category=category, images=images, ok=int(ok), paid=paid, usd=usd, batch=int(batch))
+    if usd:  # the cost comes off the credit at once, in one step, so two images finishing together both count
+        cost = usd * USD_INR
+        wallet = _col("credits").find_one_and_update({"_id": "main"}, {"$inc": {"left": -cost, "used": cost}},
+                                                     return_document=ReturnDocument.AFTER)
+        if wallet:
+            row["left"] = wallet["left"]
+    _col("usage").insert_one(row)
+
+
+def credits():
+    """The AI credit typed in by the seller, minus what images have cost since. None until it is typed in."""
+    return _col("credits").find_one({"_id": "main"}, {"_id": 0})
+
+
+def add_credits(amount):
+    _col("credits").update_one({"_id": "main"}, {"$inc": {"left": amount, "added": amount, "used": 0}}, upsert=True)
+
+
+def set_credits(amount):
+    """Starts again from the balance the AI account shows now."""
+    _col("credits").replace_one({"_id": "main"}, dict(_id="main", left=amount, added=amount, used=0), upsert=True)
 
 
 def usage():
     rows = list(_col("usage").find({}, {"_id": 0}).sort("created", -1))
     total = dict(images=sum(r["images"] for r in rows), paid=sum(r["paid"] for r in rows),
                  usd=sum(r["usd"] for r in rows), skus=len({r["sku"] for r in rows}))
-    return {"total": total, "recent": [dict(r, id=i) for i, r in enumerate(rows[:200])]}
+    return {"credits": credits(), "total": total, "recent": [dict(r, id=i) for i, r in enumerate(rows[:200])]}
 
 
 def cleanup():

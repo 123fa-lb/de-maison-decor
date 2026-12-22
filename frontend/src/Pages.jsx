@@ -1,17 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Eye, RefreshCw, Search } from 'lucide-react';
-import { api, download, rupees, titleOf } from './api';
-import Pic, { isBusy, Remaking } from './Pic';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Download, Eye, Search } from 'lucide-react';
+import { api, download, post, rupees, titleOf } from './api';
+import Pic from './Pic';
 import Preview from './Preview';
 
-function useLoad(path) {
-  const [state, set] = useState({ data: null, error: '' });
-  useEffect(() => {
-    api(path).then(data => set({ data, error: '' })).catch(e => set({ data: null, error: e.message }));
-  }, [path]);
-  return state;
-}
 const when = t => new Date(t * 1000).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+const shortDay = t => new Date(t * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 const monthOf = t => new Date(t * 1000).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 const dayOf = t => new Date(t * 1000).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 
@@ -30,20 +24,10 @@ function byDate(rows) {
 
 const PAGE = 120;
 
-/** swaps: images made again since the page was opened, as {old id: new image}. */
-export function History({ redo, redos, swaps, redoText }) {
+export function History() {
   const [query, setQuery] = useState(''), [data, setData] = useState(null), [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [view, setView] = useState(-1);
   const latest = useRef(0);
-  // A new image takes the place of the old one. After the list is loaded again both are in it, the old one marked.
-  const rows = useMemo(() => {
-    const have = new Set((data || []).map(r => r.id));
-    return data && data.map(r => {
-      let now = r;
-      while (swaps[now.id] && !have.has(swaps[now.id].id)) now = { ...swaps[now.id], created: r.created };
-      return now;
-    });
-  }, [data, swaps]);
   const load = useCallback(async (q, old) => {
     const turn = latest.current += 1;  // an answer to an older search is ignored
     setBusy(true); setError('');
@@ -64,39 +48,72 @@ export function History({ redo, redos, swaps, redoText }) {
     {error && <div className="error">{error}</div>}
     {!data && !error && <div className="notice">Loading your images...</div>}
     {data && !data.length && <div className="notice">{query ? 'No image has this SKU.' : 'No images yet. Make some from Create images.'}</div>}
-    {rows && byDate(rows).map(([month, days]) => <section className="history-month" key={month}>
+    {data && byDate(data).map(([month, days]) => <section className="history-month" key={month}>
       <h2>{month}</h2>
       {days.map(([day, list]) => <div className="history-day" key={day}>
         <h3>{day}<small>{list.length} image{list.length === 1 ? '' : 's'}</small></h3>
         <div className="gallery">{list.map(([r, i]) => <div className="image-card" key={r.id}>
-          <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button><Remaking state={redos[r.id]} />{r.old && <span className="old">Old version</span>}</div>
-          <div className="image-details"><div><strong>{r.sku}</strong><small>{titleOf(r.category)}, {when(r.created)}</small>{redos[r.id]?.is === 'fail' && <small className="warn">{redos[r.id].text}</small>}</div>
+          <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button>{r.old && <span className="old">Old version</span>}</div>
+          <div className="image-details"><div><strong>{r.sku}</strong><small>{titleOf(r.category)}, {when(r.created)}</small></div>
             <div className="acts"><button className="approve" onClick={() => download(r)}><Download size={15} /> Download</button>
-              <button className="icon-btn" disabled={isBusy(redos[r.id])} onClick={() => redo(r)} aria-label="Make again" title={`Make again ${redoText(r)}`}><RefreshCw size={15} /></button>
               <button className="icon-btn" onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button></div></div>
         </div>)}</div>
       </div>)}
     </section>)}
     {data && more && <div className="more"><button className="secondary" disabled={busy} onClick={() => load(query.trim(), data)}>{busy ? 'Loading...' : 'Load more'}</button></div>}
-    {rows && view >= 0 && <Preview images={rows} index={view} onIndex={setView} onClose={() => setView(-1)} onRedo={redo} redoText={redoText} redos={redos} />}</>;
+    {data && view >= 0 && <Preview images={data} index={view} onIndex={setView} onClose={() => setView(-1)} />}</>;
+}
+
+const LOW = 50;  // rupees: below this the balance is shown as low
+const money = inr => (inr < 0 ? '-' : '') + rupees(Math.abs(inr), 1);
+
+/** The balance of the AI account. The amount is typed in once; every image then takes its cost off by itself. */
+function Credits({ credits, onChange }) {
+  const [amount, setAmount] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const value = Number(amount), ok = amount.trim() !== '' && value >= 0;
+  async function save(how) {
+    setBusy(true); setError('');
+    try { onChange(await post('/api/credits', { amount: value, how })); setAmount(''); } catch (e) { setError(e.message); }
+    setBusy(false);
+  }
+  const low = credits && credits.left < LOW;
+  return <section className="panel wallet">
+    <div><small>AI credit left</small><strong className={low ? 'warn' : ''}>{credits ? money(credits.left) : 'Not added yet'}</strong>
+      {credits ? <><div className="bar"><span style={{ width: `${credits.added > 0 ? Math.max(0, Math.min(100, credits.left / credits.added * 100)) : 0}%` }} /></div>
+        <small>{money(credits.added)} added, {money(credits.used)} used{low && '. Low: add credit to your AI account.'}</small></>
+        : <small>Type the balance your AI account shows. Every image then takes its cost off.</small>}</div>
+    <form onSubmit={e => { e.preventDefault(); if (ok && value > 0) save('add'); }}>
+      <label className="field">Amount in ₹<input type="number" min="0" step="any" value={amount} onChange={e => setAmount(e.target.value)} placeholder="500" /></label>
+      <div className="row-btns"><button className="primary" disabled={busy || !ok || !value}>Add credit</button>
+        {credits && <button type="button" className="secondary" disabled={busy || !ok} onClick={() => save('set')}>Set as balance</button>}</div>
+      <p className="hint">{credits ? 'Bought more? Add credit. If your AI account shows a different balance, type that and press Set as balance.' : 'This is only a note here. No money is paid from this page.'}</p>
+      {error && <div className="error">{error}</div>}
+    </form>
+  </section>;
 }
 
 export function Usage({ status }) {
-  const { data, error } = useLoad('/api/usage');
-  if (error) return <div className="error">{error}</div>;
-  if (!data) return <div className="notice">Loading...</div>;
+  const [data, setData] = useState(null), [error, setError] = useState('');
+  useEffect(() => {
+    const load = () => api('/api/usage').then(d => { setData(d); setError(''); }).catch(e => setError(e.message));
+    load();
+    const timer = setInterval(load, 15000);  // images being made now take their cost off while the page is open
+    return () => clearInterval(timer);
+  }, []);
+  if (!data) return error ? <div className="error">{error}</div> : <div className="notice">Loading...</div>;
   const { total } = data;
   const inr = usd => rupees(usd || 0, status.usd_inr);
   return <>
+    <Credits credits={data.credits} onChange={credits => setData(d => ({ ...d, credits }))} />
     <div className="stats">
       <div className="stat"><small>Estimated AI cost</small><strong>{inr(total.usd)}</strong><small>${total.usd.toFixed(3)} at ₹{status.usd_inr} per dollar</small></div>
       <div className="stat"><small>Images created</small><strong>{total.images}</strong><small>{total.paid} paid requests</small></div>
-      <div className="stat"><small>Average cost per image</small><strong>{inr(total.images ? total.usd / total.images : 0)}</strong><small>{total.skus} SKU(s)</small></div>
+      <div className="stat"><small>Average cost per image</small><strong>{inr(total.images ? total.usd / total.images : 0)}</strong><small>{total.skus} SKU{total.skus === 1 ? '' : 's'}</small></div>
     </div>
-    <div className="table-wrap"><table><thead><tr><th>Date</th><th>SKU</th><th>Type</th><th>Images</th><th>Result</th><th>Cost</th></tr></thead>
-      <tbody>{data.recent.map(r => <tr key={r.id}><td>{when(r.created)}</td><td>{r.sku}</td><td>{titleOf(r.category)}</td><td>{r.images}</td>
-        <td>{r.ok ? 'Created' : 'Failed'}</td><td>{r.usd ? inr(r.usd) : 'Free'}</td></tr>)}
-      {!data.recent.length && <tr><td className="empty-cell" colSpan="6">Nothing created yet.</td></tr>}</tbody></table></div>
-    <p className="hint" style={{ marginTop: 14 }}>Estimated from the AI server's list price. The bill in your AI account is the final figure.</p>
+    <div className="table-wrap"><table><thead><tr><th>Date</th><th>SKU</th><th>Type</th><th>Images</th><th>Made with</th><th>Result</th><th>Cost</th><th>Credit left</th></tr></thead>
+      <tbody>{data.recent.map(r => <tr key={r.id}><td>{shortDay(r.created)}, {when(r.created)}</td><td>{r.sku}</td><td>{titleOf(r.category)}</td><td>{r.images}</td>
+        <td>{!r.usd ? 'Free' : r.batch ? 'Half price' : 'Instant'}</td><td>{r.ok ? 'Created' : 'Failed'}</td><td>{r.usd ? `-${inr(r.usd)}` : 'Free'}</td><td>{r.left === undefined ? '' : money(r.left)}</td></tr>)}
+      {!data.recent.length && <tr><td className="empty-cell" colSpan="8">Nothing created yet.</td></tr>}</tbody></table></div>
+    <p className="hint" style={{ marginTop: 14 }}>Estimated from the AI server's list price, before tax. The balance in your AI account is the final figure.</p>
   </>;
 }

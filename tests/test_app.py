@@ -226,6 +226,22 @@ again = c.post(f"/api/images/{dim['id']}/redo").json()["image"]
 listed = {i["id"]: i for i in c.get("/api/images?limit=500").json()}
 assert again["number"] == 2 and listed[dim["id"]]["old"] and "old" not in listed[again["id"]], "the old version is kept and marked"
 
+# credit: typed in by hand, then every image takes its own cost off
+assert c.get("/api/usage").json()["credits"] is None
+assert c.post("/api/credits", json={"amount": 500, "how": "add"}).json() == {"left": 500, "added": 500, "used": 0}
+old = c.get("/api/usage").json()["total"]["usd"]
+run(OPTION_A)
+c.post(f"/api/images/{white['id']}/redo")
+now = c.get("/api/usage").json()
+spent = (now["total"]["usd"] - old) * store.USD_INR
+assert spent > 0 and abs(now["credits"]["left"] - (500 - spent)) < 0.01 and abs(now["credits"]["used"] - spent) < 0.01, now["credits"]
+last, before = now["recent"][0], now["recent"][1]
+assert last["batch"] == 0 and before["batch"] == 1 and abs(last["left"] - now["credits"]["left"]) < 0.01
+assert abs(before["left"] - last["left"] - last["usd"] * store.USD_INR) < 0.01, "each row shows what was left after it"
+assert abs(c.post("/api/credits", json={"amount": 100, "how": "add"}).json()["left"] - (600 - spent)) < 0.01
+assert c.post("/api/credits", json={"amount": 34, "how": "set"}).json() == {"left": 34, "added": 34, "used": 0}
+assert c.post("/api/credits", json={"amount": -5, "how": "add"}).status_code == 422
+
 # the server's disk is wiped on restart: product photos and images come back from the database
 shutil.rmtree(store.DATA / "products")
 shutil.rmtree(store.DATA / "cache", ignore_errors=True)
