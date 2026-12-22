@@ -27,7 +27,9 @@ export const SCENES = [
 export const SIDES = [['length', 'Length'], ['breadth', 'Breadth'], ['height', 'Height'], ['diameter', 'Diameter']];
 export const hasSize = item => SIDES.some(([k]) => Number(item[k]) > 0);
 
-export const API = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+// Always the site's own address: frontend/vercel.json forwards /api to the Render server. Calling Render directly makes the
+// sign-in cookie a third-party one, which phones block, and Render's bot check can stop the request.
+export const API = '';
 export const imageUrl = (id, thumb) => `${API}/api/images/${id}${thumb ? '?thumb=1' : ''}`;
 
 export async function api(path, options) {
