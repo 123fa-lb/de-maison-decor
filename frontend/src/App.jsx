@@ -170,7 +170,7 @@ function Studio({ status, onLogout }) {
     </aside>
     <main className="main">
       <header className="top"><div className="mobile-brand"><img src="/de-maison-logo.png" alt="" /> DE MAISON DECOR</div><span className="top-context">PRODUCT STUDIO</span>
-        <span className="top-status"><i className={`online ${status.ai_ready ? '' : 'offline'}`} />{status.demo ? 'Demo mode' : status.ai_ready ? 'AI ready' : 'AI key missing'}</span></header>
+        {status.demo && <span className="top-status"><i className="online" />Demo mode</span>}</header>
       <div className="container">
         <div className="heading"><h1>{PAGES[page][0]}</h1><p>{PAGES[page][1]}</p></div>
         {status.demo && <div className="banner"><AlertCircle size={18} /> Demo mode: AI images are placeholders and nothing is charged.</div>}
@@ -226,9 +226,10 @@ function Studio({ status, onLogout }) {
               <button className="primary" disabled={!approved.length} onClick={exportZip}><Download size={16} /> Download ZIP ({approved.length})</button></div></div>
             <div className="filterline">{[['all', 'All images'], ...CATEGORIES.map(c => [c.key, c.title])].map(([k, t]) => <button key={k} className={filter === k ? 'chosen' : ''} onClick={() => setFilter(k)}>{t}</button>)}</div>
             <div className="gallery">{shown.map((r, i) => <div className={`image-card ${redoing === r.id ? 'busy' : ''}`} key={r.id}>
-              <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /><span className="zoom-hint"><Eye size={15} /> Preview</span></button></div>
+              <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button></div>
               <div className="image-details"><strong>{titleOf(r.category)}</strong><small>{r.sku} · {r.label || `Image ${r.number}`}</small>{r.warning && <small className="warn">{r.warning}</small>}<div>
                 <button className={`approve ${r.approved ? 'approved' : ''}`} onClick={() => approve(r)}><Check size={15} /> {r.approved ? 'Approved' : 'Approve'}</button>
+                <button onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button>
                 <button disabled={!!redoing} onClick={() => redo(r)} aria-label="Make again" title={`Make again ${redoPrice(r)}`}><RefreshCw size={15} /></button>
                 <button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div></div>)}</div>
             {!results.length && <div className="notice">No images were created.</div>}

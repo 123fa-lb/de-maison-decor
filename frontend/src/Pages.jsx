@@ -39,9 +39,9 @@ export function History() {
     {days.map(([day, rows]) => <div className="history-day" key={day}>
       <h3>{day}<small>{rows.length} image{rows.length === 1 ? '' : 's'}</small></h3>
       <div className="gallery">{rows.map(([r, i]) => <div className="image-card" key={r.id}>
-        <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /><span className="zoom-hint"><Eye size={15} /> Preview</span></button></div>
+        <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /></button></div>
         <div className="image-details"><strong>{titleOf(r.category)}</strong><small>{r.sku} · {when(r.created)}</small>
-          <div><button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div>
+          <div><button onClick={() => setView(i)} aria-label="Preview" title="Preview"><Eye size={15} /></button><button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div>
       </div>)}</div>
     </div>)}
   </section>)}
