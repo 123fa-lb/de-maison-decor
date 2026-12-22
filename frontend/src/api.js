@@ -87,7 +87,7 @@ export function planOf(p, settings) {
   };
 }
 
-/** The Gemini requests one product needs, the same way the server groups them. */
+/** The AI requests one product needs, the same way the server groups them. */
 export function requestsFor(p, settings, status) {
   const q = status.quality[settings.quality], out = [], c = p.counts;
   if (c.white && settings.whiteMode === 'ai') {

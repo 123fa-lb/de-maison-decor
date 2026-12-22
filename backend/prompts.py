@@ -71,6 +71,14 @@ SCENES = {
                "shade daylight",
     "office": "a modern Indian home office or study: wooden desk, bookshelf, laptop pushed aside, soft daylight",
 }
+IN_USE = ("IN USE: first work out what this product is made to hold, carry or show, and style it the way a real "
+          "Indian customer uses it: a vase with fresh flowers, a planter with a live green plant, a cup or mug with "
+          "tea or coffee, a bowl or platter with fruit, dry fruits or sweets, a tray with cups or glasses, a jar or "
+          "canister with its contents, a candle holder or diya with a lit candle or wick, a photo frame with a family "
+          "photo, a bottle or jug with water, a basket with towels or fruit, a lamp switched on, a clock on a wall or "
+          "shelf. The contents sit naturally inside or on the product and never cover its main design, change its "
+          "shape or colour, or spill out of it. If it is purely decorative (a figurine, a showpiece, wall art), show it "
+          "as it is with nothing added. ")
 AUTO_SCENES = ["living", "entry", "dining", "heritage", "bedroom", "office"]
 CLOSEUP_LOOK = ("tight studio close-up on a seamless pure white background, camera close and slightly above, soft "
                 "even light with real reflections. The product fills the frame and runs off the edges: the crop is "
@@ -145,7 +153,7 @@ TEMPLATES = {
 
 def _extra(note, dims):
     out = f"\nREAL SIZE of the product: {dims}. Keep it believable next to everything around it.\n" if dims else ""
-    return out + (f"\nSELLER'S INSTRUCTIONS: {note}\n" if note else "")
+    return out + (f"\nSELLER'S INSTRUCTIONS (these win over anything above): {note}\n" if note else "")
 
 
 def _base(retouch):
@@ -180,7 +188,7 @@ def panel_text(panel, scene):
         room, _ = scene_text(scene, panel["number"])
         return (f"LIFESTYLE photo in {room}. The product is the clear hero, in sharp focus, 35-50% of the frame, on a "
                 "real surface with correct perspective, scale and contact shadow; few props, no people, background "
-                "gently out of focus, available window light.")
+                "gently out of focus, available window light. For a set, every piece is in the photo.")
     return (f"CLOSE-UP photo: {CLOSEUP_LOOK}. Focus on {CLOSEUPS[(panel['number'] - 1) % 4]}. 100mm macro, crisp "
             "focus, only detail that really exists in the attached photos.")
 
@@ -194,13 +202,15 @@ def scene_sheet(panels, scene, retouch, note, dims):
             "The four photos are separated by thin straight pure white gutters (about 1% of the width) and there is no "
             "outer border; each photo fills its quarter edge to edge. No captions, numbers or text.\n" + lines + auto +
             "\nEvery photo shows the same physical product, for an Amazon.in / Flipkart home-decor listing. Rooms look "
-            "lived-in and slightly imperfect, never like a showroom render.\n" + _base(retouch) + PHOTO_LOOK +
+            "lived-in and slightly imperfect, never like a showroom render. " + IN_USE + "Close-up photos stay on "
+            "plain white with nothing added.\n" + _base(retouch) + PHOTO_LOOK +
             _extra(note, dims))
 
 
 def single(panel, scene, retouch, note, dims):
     return ("Create one photograph of the attached product for an Amazon.in / Flipkart home-decor listing. "
-            + panel_text(panel, scene) + "\n" + _base(retouch) + PHOTO_LOOK + _extra(note, dims))
+            + panel_text(panel, scene) + (" " + IN_USE if panel["kind"] == "lifestyle" else "") + "\n" + _base(retouch)
+            + PHOTO_LOOK + _extra(note, dims))
 
 
 def _ai_text(t, heading, points, sku):

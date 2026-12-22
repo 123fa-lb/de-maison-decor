@@ -227,6 +227,14 @@ def to_square(img):
     return ImageOps.fit(img.convert("RGB"), (SIZE, SIZE), Image.Resampling.LANCZOS)
 
 
+def count_pieces(img):
+    """How many separate pieces a photo shows (1 for a single product). Free, done on the server."""
+    img = img.convert("RGB")
+    img.thumbnail((900, 900), Image.Resampling.LANCZOS)
+    found = _components(np.asarray(cutout(img).getchannel("A")) > 110, 0.06)
+    return len(found[1]) if found else 1
+
+
 def split_pieces(product, count):
     """Separate the pieces of a set, left to right."""
     a = np.asarray(product.getchannel("A"))

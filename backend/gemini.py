@@ -41,7 +41,7 @@ def _client():
     if _cached and _cached[0] == api_key():
         return _cached[1]
     if not api_key():
-        raise AIError("Gemini API key is not set. Add GEMINI_API_KEY to the .env file and restart the app.", stop=True)
+        raise AIError("The AI key is not set on the server. Ask the admin to add it.", stop=True)
     from google import genai
     from google.genai import types
     _cached = (api_key(), genai.Client(api_key=api_key(), http_options=types.HttpOptions(
@@ -86,16 +86,16 @@ def _explain(exc):
     print(f"[gemini] {type(exc).__name__} {code}: {exc}", flush=True)
     text = str(exc).lower()
     if code in (400, 401) and "api key" in text:
-        return AIError("Gemini did not accept the API key.", stop=True)
-    known = {402: "Gemini credit is finished. Add balance in Google AI Studio > Billing.",
-             403: "This API key has no access to the image model. Check billing in Google AI Studio.",
+        return AIError("The AI server did not accept the key. Ask the admin to check it.", stop=True)
+    known = {402: "AI credit is finished. Add balance in the AI account billing.",
+             403: "The AI key has no access to image making. Check billing in the AI account.",
              404: f"The model {MODEL} is not available for this key.",
-             429: "Gemini quota or credit is finished. Check billing in Google AI Studio."}
+             429: "AI quota or credit is finished. Check billing in the AI account."}
     if code in known:
         return AIError(known[code], stop=True)
     if code == 400:
-        return AIError("Gemini rejected this image request. Try other photos or instructions.")
-    err = AIError("Gemini was busy and did not answer. Please use Make again in a minute.")
+        return AIError("The AI server refused this image. Try other photos or instructions.")
+    err = AIError("The AI server was busy and did not answer. Please use Make again in a minute.")
     err.busy = code in BUSY
     return err
 
@@ -135,7 +135,7 @@ def generate(prompt, images, size, grid=False):
     usd = cost(reply.usage_metadata, size, False)
     picture = _picture(reply)
     if picture is None:
-        raise AIError("Gemini returned no image for this request. Try different instructions.", cost=usd)
+        raise AIError("The AI server returned no image. Try different instructions.", cost=usd)
     return picture, usd
 
 
@@ -172,16 +172,16 @@ def check(name, sizes):
         return None
     keys = list(sizes)
     if state != "JOB_STATE_SUCCEEDED":
-        why = {"JOB_STATE_EXPIRED": "Google did not finish within 24 hours.",
-               "JOB_STATE_CANCELLED": "The batch was cancelled."}.get(state, "Google could not run this batch.")
+        why = {"JOB_STATE_EXPIRED": "The AI server did not finish within 24 hours.",
+               "JOB_STATE_CANCELLED": "The batch was cancelled."}.get(state, "The AI server could not run this batch.")
         return [(k, None, 0.0, why) for k in keys]
     out = []
     for i, item in enumerate((job.dest.inlined_responses if job.dest else None) or []):
         key = (item.metadata or {}).get("key") or (keys[i] if i < len(keys) else "")
         if item.error or not item.response:
-            out.append((key, None, 0.0, "Gemini could not make this image."))
+            out.append((key, None, 0.0, "The AI server could not make this image."))
             continue
         usd = cost(item.response.usage_metadata, sizes.get(key, "2K"), True)
         picture = _picture(item.response)
-        out.append((key, picture, usd, "" if picture else "Gemini returned no image for this request."))
+        out.append((key, picture, usd, "" if picture else "The AI server returned no image."))
     return out

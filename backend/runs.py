@@ -6,6 +6,7 @@ Requests per product with the default plan (4 white, 2 lifestyle, 2 close-up, 1 
   3. one infographic
 The run is saved to disk after every step, so a paid batch is never lost when the app is closed."""
 import json
+import os
 import threading
 import time
 import uuid
@@ -54,7 +55,7 @@ def size_text(items):
 
 
 def tasks_for(pid, sku, plan, settings):
-    """The work for one product. Every task becomes one Gemini request, except the free local ones."""
+    """The work for one product. Every task becomes one AI request, except the free local ones."""
     q = QUALITY[settings["quality"]]
     common = dict(product=pid, sku=sku, status="pending", error="", images=[], usd=0.0, job="")
     shared = {k: plan[k] for k in ("scene", "note", "heading", "points", "items", "title", "dim_style", "auto_text")}
@@ -230,6 +231,24 @@ def _done(task, rows, usd, error=""):
     store.record(task["sku"], task["category"], len(rows), not error, paid, usd, is_ai(task) and task["job"] != "instant")
 
 
+RETRIES = int(os.getenv("AUTO_RETRIES", "2"))  # extra tries for an AI image that failed, made at once
+
+
+def _retry(run):
+    """A failed AI image is made again by itself (instantly), so the seller rarely has to press Make again.
+    Not retried: a stopped run (key, credit or quota) or a request that could not be built."""
+    for _ in range(RETRIES):
+        again = [t for t in run["tasks"] if t["status"] == "failed" and is_ai(t) and not t.get("final")]
+        if not again or run.get("stopped"):
+            return
+        for t in again:
+            t.update(spent=t.get("spent", 0.0) + t["usd"], usd=0.0, status="pending", error="",
+                     tries=t.get("tries", 0) + 1)
+        _save(run)
+        print(f"[run] {run['id']} retrying {len(again)} failed image(s)", flush=True)
+        _instant(run)
+
+
 def _fail_rest(run, message):
     for t in run["tasks"]:
         if t["status"] in ("pending", "waiting"):
@@ -238,7 +257,7 @@ def _fail_rest(run, message):
 
 def _apply(run, task, picture, usd, error):
     if picture is None:
-        _done(task, [], usd, error or "Gemini returned no image.")
+        _done(task, [], usd, error or "The AI server returned no image.")
         return
     try:
         _done(task, finish(task, picture, run["id"]), usd)
@@ -263,6 +282,7 @@ def _work(rid):
             _instant(run)
         else:
             _batch(run)
+        _retry(run)
     except Exception as exc:  # never leave a run stuck
         print(f"[run] {rid} stopped: {exc}", flush=True)
         _fail_rest(run, "The app hit an error. Use Make again for this image.")
@@ -285,9 +305,10 @@ def _instant(run):
         except gemini.AIError as exc:
             _done(t, [], exc.cost, str(exc))
             if exc.stop:
+                t["final"] = run["stopped"] = True
                 _fail_rest(run, str(exc))
         except local.LocalError as exc:
-            t.update(status="failed", error=str(exc))
+            t.update(status="failed", error=str(exc), final=True)
         _save(run)
 
 
@@ -298,7 +319,7 @@ def _batch(run):
         try:
             r = request(t)
         except local.LocalError as exc:
-            t.update(status="failed", error=str(exc))
+            t.update(status="failed", error=str(exc), final=True)
             r = None
         if r:
             weight = len(r["prompt"]) + sum(len(_jpeg(im)) for im in r["images"]) * 4 // 3
@@ -324,7 +345,7 @@ def _batch(run):
                 if key in waiting:
                     _apply(run, waiting.pop(key), picture, usd, error)
             for t in waiting.values():
-                _done(t, [], 0.0, "Google sent no reply for this image.")
+                _done(t, [], 0.0, "The AI server sent no reply for this image.")
             _save(run)
         if any(t["status"] == "waiting" for t in run["tasks"]):
             time.sleep(1 if gemini.demo_mode() else POLL)
@@ -367,8 +388,8 @@ def resume():
     """After a restart: collect batches already paid for. Instant requests that were in flight are not resent."""
     for run in store.running_runs():
         for t in run["tasks"]:
-            if t["status"] == "sending":
-                t.update(status="failed", error="The app was closed while this image was being made. Use Make again.")
+            if t["status"] == "sending":  # cut off by a server restart: make it again
+                t.update(status="pending")
         with _lock:
             _runs[run["id"]] = run
         threading.Thread(target=_work, args=(run["id"],), daemon=True).start()
@@ -380,7 +401,7 @@ def summary(run):
     rows = {r["id"]: r for r in store.images(ids)} if ids else {}
     return dict(id=run["id"], status=run["status"], speed=run["speed"], created=run["created"],
                 total=len(tasks), finished=sum(t["status"] in ("done", "failed") for t in tasks),
-                waiting=sum(t["status"] == "waiting" for t in tasks), usd=sum(t["usd"] for t in tasks),
+                waiting=sum(t["status"] == "waiting" for t in tasks), usd=sum(t["usd"] + t.get("spent", 0.0) for t in tasks),
                 errors=[f"{t['sku']}, {t['category']}: {t['error']}" for t in tasks if t["error"]],
                 images=[rows[i] for i in ids if i in rows])
 

@@ -66,7 +66,11 @@ class Fake(BaseHTTPRequestHandler):
         reqs = body["batch"]["inputConfig"]["requests"]["requests"]
         seen.append(("batch", reqs))
         name = f"batches/{len(batches) + 1}"
-        batches[name] = {"polls": 0, "out": [{"response": reply(r["request"]), "metadata": r.get("metadata", {})} for r in reqs]}
+        out = [{"response": reply(r["request"]), "metadata": r.get("metadata", {})} for r in reqs]
+        for o in out[:mode.get("drop", 0)]:  # this many images fail inside the batch
+            o.pop("response")
+            o["error"] = {"code": 13, "message": "internal"}
+        batches[name] = {"polls": 0, "out": out}
         self.send({"name": name, "metadata": {"name": name, "state": "BATCH_STATE_PENDING"}})
 
     def do_GET(self):
@@ -137,6 +141,9 @@ assert abs(s["usd"] - expected) < 1e-9, (s["usd"], expected)
 for i in s["images"]:
     im = Image.open(BytesIO(c.get(f"/api/images/{i['id']}").content))
     assert im.size == (2000, 2000), (i, im.size)
+sheet = seen[0][1][1]["request"]["contents"][0]["parts"][0]["text"]
+assert "IN USE" in sheet and "flowers" in sheet, "lifestyle photos show the product in use"
+assert "IN USE" not in seen[0][1][0]["request"]["contents"][0]["parts"][0]["text"], "white photos stay plain"
 text = seen[0][1][2]["request"]["contents"][0]["parts"][0]["text"]
 assert '"Brass Vase"' in text and '"Hand engraved"' in text and "Feature callouts" in text
 
@@ -207,6 +214,24 @@ assert r.status_code == 200 and len(seen[0][1]["contents"][0]["parts"]) == 3, r.
 full, thumb = c.get(f"/api/images/{r.json()['image']['id']}"), c.get(f"/api/images/{r.json()['image']['id']}?thumb=1")
 assert Image.open(io.BytesIO(full.content)).size == (2000, 2000) and Image.open(io.BytesIO(thumb.content)).size == (520, 520)
 assert "immutable" in full.headers["cache-control"]
+
+# a failed image is made again by itself, at once, and the run ends with all images
+mode["drop"], n = 1, len(seen)
+s = run(OPTION_A)
+assert len(s["images"]) == 9 and not s["errors"], s
+assert [k for k, _ in seen[n:]] == ["batch", "instant"], [k for k, _ in seen[n:]]
+mode["drop"] = 0
+
+# a photo of a set is recognised on its own (free, no AI request)
+two = Image.new("RGB", (900, 600), "white")
+ImageDraw.Draw(two).ellipse((80, 150, 380, 450), fill=(40, 40, 40))
+ImageDraw.Draw(two).ellipse((520, 150, 820, 450), fill=(150, 90, 40))
+n = len(seen)
+assert c.post("/api/pieces", files={"file": ("s.jpg", jpeg(two), "image/jpeg")}).json()["pieces"] == 2
+assert c.post("/api/pieces", files={"file": ("v.jpg", jpeg(drawing(900)), "image/jpeg")}).json()["pieces"] == 1
+assert len(seen) == n, "counting pieces must not call the AI server"
+status = c.get("/api/status").text.lower()
+assert "gemini" not in status and "google" not in status, status
 
 # errors: quota stops at once; a busy Google is tried once more, never more
 for code, stop, tries in ((429, True, 1), (503, False, 2)):

@@ -54,3 +54,7 @@ h1,h2,p{margin-block:0}img{display:block}textarea{font:inherit}
 @media(max-width:650px){.nav-arrow{width:34px;height:34px}.templates{grid-template-columns:1fr 1fr}}
 .viewer-actions .approve{background:#262e37;color:#e4e6e7;border:1px solid #485361;border-radius:9px;padding:11px 15px;display:inline-flex;gap:7px;align-items:center;font-size:12px}
 .viewer-actions .approved{background:#264133;border-color:#416750;color:#b6ebc6}
+
+.history-month{margin-top:30px}.history-month>h2{font:normal 26px Georgia,serif;color:#e9dcc2;margin:0 0 6px;padding-bottom:10px;border-bottom:1px solid #2c3138}
+.history-day{margin-top:18px}.history-day>h3{display:flex;align-items:baseline;gap:10px;font-size:15px;font-weight:600;color:#d9dcdf;margin:0 0 12px}.history-day>h3 small{font-size:12px;font-weight:400;color:#8b929a}
+.hint.found{display:block;color:#b8d2c1;margin:4px 0 10px}

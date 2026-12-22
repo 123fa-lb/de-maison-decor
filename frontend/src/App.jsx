@@ -110,7 +110,7 @@ function Studio({ status, onLogout }) {
   }
   function review() {
     const issues = !total ? ['Select a SKU and at least one image.'] : selected.map(p => checkProduct(p, settings, status.templates)).filter(Boolean);
-    if (requests && !status.ai_ready) issues.unshift('AI images need a Gemini API key in the .env file. Without it only free white background and dimension images work.');
+    if (requests && !status.ai_ready) issues.unshift('The AI key is not set on the server yet. Until then only free white background and dimension images work.');
     setErrors(issues);
     if (!issues.length) setConfirm(true);
   }
@@ -174,7 +174,7 @@ function Studio({ status, onLogout }) {
       <div className="container">
         <div className="heading"><h1>{PAGES[page][0]}</h1><p>{PAGES[page][1]}</p></div>
         {status.demo && <div className="banner"><AlertCircle size={18} /> Demo mode: AI images are placeholders and nothing is charged.</div>}
-        {!status.ai_ready && <div className="banner"><KeyRound size={18} /><span>No Gemini API key yet. Only free white background (one per photo) and dimension images work. Put the key in the <b>.env</b> file for everything else.</span></div>}
+        {!status.ai_ready && <div className="banner"><KeyRound size={18} /><span>The AI key is not set on the server yet. Only free white background (one per photo) and dimension images work. Ask the admin to add it for everything else.</span></div>}
         {page === 'history' && <History />}
         {page === 'usage' && <Usage status={status} />}
         {page === 'create' && <>
@@ -214,8 +214,8 @@ function Studio({ status, onLogout }) {
               <button className="primary" disabled={sending} onClick={review}><Sparkles size={17} /> Create {total} images</button></div></>}
 
           {step === 3 && run && <section className="progress-panel"><div className="pulse">{run.speed === 'batch' ? <Clock size={30} /> : <Sparkles size={30} />}</div>
-            <h2>{run.waiting ? 'Google is making your images' : 'Creating your images'}</h2>
-            <p>{run.speed === 'batch' ? 'Sent as one batch at half price. This usually takes a few minutes; Google allows up to 24 hours.' : 'Making the images one by one.'}</p>
+            <h2>{run.waiting ? 'The AI server is making your images' : 'Creating your images'}</h2>
+            <p>{run.speed === 'batch' ? 'Sent as one batch at half price. This usually takes 5 to 20 minutes, at most 24 hours.' : 'Making the images one by one.'}</p>
             <strong>{run.finished} / {run.total} requests</strong><progress value={run.finished} max={run.total || 1} />
             <small>You can close this page. The images are saved on the server and show here when you come back.</small></section>}
 

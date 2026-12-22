@@ -11,7 +11,22 @@ function useLoad(path) {
   }, [path]);
   return state;
 }
-const when = t => new Date(t * 1000).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+const when = t => new Date(t * 1000).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+const monthOf = t => new Date(t * 1000).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+const dayOf = t => new Date(t * 1000).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
+
+/** Newest first, as [month, [[day, [[row, index], ...]], ...]]. The index is the place in the full list, for the preview. */
+function byDate(rows) {
+  const months = [];
+  rows.forEach((r, i) => {
+    const m = monthOf(r.created), d = dayOf(r.created);
+    if (months.at(-1)?.[0] !== m) months.push([m, []]);
+    const days = months.at(-1)[1];
+    if (days.at(-1)?.[0] !== d) days.push([d, []]);
+    days.at(-1)[1].push([r, i]);
+  });
+  return months;
+}
 
 export function History() {
   const { data, error } = useLoad('/api/images');
@@ -19,11 +34,17 @@ export function History() {
   if (error) return <div className="error">{error}</div>;
   if (!data) return <div className="notice">Loading...</div>;
   if (!data.length) return <div className="notice">No images yet. Create some from Image Creation.</div>;
-  return <><div className="gallery" style={{ marginTop: 30 }}>{data.map((r, i) => <div className="image-card" key={r.id}>
-    <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /><span className="zoom-hint"><Eye size={15} /> Preview</span></button></div>
-    <div className="image-details"><strong>{titleOf(r.category)}</strong><small>{r.sku} · {when(r.created)}</small>
-      <div><button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div>
-  </div>)}</div>
+  return <>{byDate(data).map(([month, days]) => <section className="history-month" key={month}>
+    <h2>{month}</h2>
+    {days.map(([day, rows]) => <div className="history-day" key={day}>
+      <h3>{day}<small>{rows.length} image{rows.length === 1 ? '' : 's'}</small></h3>
+      <div className="gallery">{rows.map(([r, i]) => <div className="image-card" key={r.id}>
+        <div className="image-box"><button onClick={() => setView(i)} aria-label="Preview"><Pic lazy thumb id={r.id} alt={`${r.sku} ${titleOf(r.category)}`} /><span className="zoom-hint"><Eye size={15} /> Preview</span></button></div>
+        <div className="image-details"><strong>{titleOf(r.category)}</strong><small>{r.sku} · {when(r.created)}</small>
+          <div><button className="icon-link" onClick={() => download(r)} aria-label="Download" title="Download"><Download size={15} /></button></div></div>
+      </div>)}</div>
+    </div>)}
+  </section>)}
   {view >= 0 && <Preview images={data} index={view} onIndex={setView} onClose={() => setView(-1)} />}</>;
 }
 
@@ -43,6 +64,6 @@ export function Usage({ status }) {
       <tbody>{data.recent.map(r => <tr key={r.id}><td>{when(r.created)}</td><td>{r.sku}</td><td>{titleOf(r.category)}</td><td>{r.images}</td>
         <td>{r.ok ? 'Created' : 'Failed'}</td><td>{r.usd ? inr(r.usd) : 'Free'}</td></tr>)}
       {!data.recent.length && <tr><td className="empty-cell" colSpan="6">Nothing created yet.</td></tr>}</tbody></table></div>
-    <p className="hint" style={{ marginTop: 14 }}>Estimated from the tokens Gemini reports and Google's list price. Your Google bill is the final figure.</p>
+    <p className="hint" style={{ marginTop: 14 }}>Estimated from the AI server's list price. The bill in your AI account is the final figure.</p>
   </>;
 }

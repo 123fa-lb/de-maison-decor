@@ -51,7 +51,7 @@ def health():
 @app.get("/api/status")
 def status():
     return {"ai_ready": gemini.demo_mode() or bool(gemini.api_key()), "demo": gemini.demo_mode(),
-            "model": gemini.MODEL, "prices": gemini.IMAGE_PRICE, "batch_factor": gemini.BATCH, "input_per_m": gemini.INPUT_PER_M,
+            "prices": gemini.IMAGE_PRICE, "batch_factor": gemini.BATCH, "input_per_m": gemini.INPUT_PER_M,
             "quality": runs.QUALITY, "redo_size": runs.REDO_SIZE, "max_refs": runs.MAX_REFS, "usd_inr": USD_INR,
             "keep_days": store.KEEP_DAYS, "templates": [dict(key=k, name=t["name"], structure=t["structure"], hint=t["hint"],
                                                              points=t["points"]) for k, t in prompts.TEMPLATES.items()]}
@@ -86,6 +86,22 @@ def create_product(sku: str = Form("Product"), files: list[UploadFile] = File(..
         im.save(path / f"ref{i}.jpg", "JPEG", quality=95, subsampling=0)
         store.keep(pid, f"ref{i}.jpg")
     return {"id": pid}
+
+
+@app.post("/api/pieces")
+def pieces(file: UploadFile = File(...)):
+    """Counts the separate pieces in one photo, so a set is recognised on its own. No AI request, no cost."""
+    data = file.file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "The photo is larger than 25 MB.")
+    try:
+        with Image.open(BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im)
+            im.draft("RGB", (1200, 1200))
+            photo = im.convert("RGB")
+    except (OSError, Image.DecompressionBombError):
+        raise HTTPException(422, "This photo is not readable.")
+    return {"pieces": min(local.one_at_a_time(local.count_pieces)(photo), 8)}
 
 
 class Item(BaseModel):
@@ -169,7 +185,7 @@ def create_run(body: RunRequest):
     if not tasks:
         raise HTTPException(422, {"message": "Choose at least one image.", "stop": False})
     if any(runs.is_ai(t) for t in tasks) and not (gemini.demo_mode() or gemini.api_key()):
-        raise HTTPException(422, {"message": "AI images need a Gemini API key in the .env file.", "stop": True})
+        raise HTTPException(422, {"message": "The AI key is not set on the server. Ask the admin to add it.", "stop": True})
     return runs.summary(runs.start(tasks, body.settings.speed))
 
 

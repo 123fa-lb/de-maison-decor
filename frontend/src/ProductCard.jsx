@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Minus, Package, Plus, X } from 'lucide-react';
-import { CATEGORIES, imageCount, PACKAGES, points, SCENES, SIDES } from './api';
+import { api, CATEGORIES, imageCount, PACKAGES, points, SCENES, SIDES } from './api';
 import Wireframe from './Wireframe';
 
 const blankItem = () => ({ id: crypto.randomUUID(), name: '', length: '', breadth: '', height: '', diameter: '', unit: 'cm' });
@@ -24,7 +24,25 @@ function Sizes({ value, onChange }) {
   </>;
 }
 
+/** When a dimension image is asked for, the server counts the pieces in the first photo (free) and a set is set up on its own. */
+function usePieces(p, patch) {
+  const wanted = p.counts.dimension > 0 && p.files.length > 0 && p.pieces === undefined;
+  useEffect(() => {
+    if (!wanted) return;
+    patch({ pieces: 0 });  // 0 = checking; the answer is kept on the product even if this card is closed
+    const body = new FormData();
+    body.append('file', p.files[0], p.files[0].name);
+    api('/api/pieces', { method: 'POST', body }).then(({ pieces }) => {
+      const untouched = !p.isSet && !p.items.length;
+      if (pieces > 1 && untouched)
+        patch({ pieces, isSet: true, items: Array.from({ length: pieces }, (_, k) => ({ ...blankItem(), name: `Piece ${k + 1}` })) });
+      else patch({ pieces });
+    }).catch(() => patch({ pieces: -1 }));
+  }, [wanted]);  // eslint-disable-line react-hooks/exhaustive-deps
+}
+
 export default function ProductCard({ p, patch, copyText, many, templates }) {
+  usePieces(p, patch);
   const value = k => k === 'infographic' ? p.templates.length : p.counts[k];
   const count = (k, delta, max) => {
     if (k === 'infographic') {
@@ -89,6 +107,9 @@ export default function ProductCard({ p, patch, copyText, many, templates }) {
     {p.counts.dimension > 0 && <div className="block">
       <div className="block-head"><strong>Dimensions (drawn free, exact numbers)</strong><label className="check"><input type="checkbox" checked={p.isSet}
         onChange={e => patch({ isSet: e.target.checked, items: p.items.length ? p.items : [blankItem(), blankItem()] })} /> This is a set with different sizes</label></div>
+      {p.pieces === 0 && <span className="hint">Checking the photo for separate pieces...</span>}
+      {p.pieces > 1 && <span className="hint found">Found {p.pieces} separate pieces in the photo, so this is set up as a set. Fill each piece's size, left to right. Untick the box if it is one product.</span>}
+      {p.pieces === 1 && <span className="hint found">One product found in the photo. If it is a set, tick the box and add the pieces.</span>}
       <label className="field">Title on the image (optional)<input maxLength={90} value={p.title} onChange={e => patch({ title: e.target.value })} placeholder={p.heading || 'e.g. Brass Table Clock'} /></label>
       {!p.isSet ? <div className="item-row"><Sizes value={p.size} onChange={size => patch({ size })} /></div> : <>
         <label className="field">Style<select value={p.dimStyle || 'angled'} onChange={e => patch({ dimStyle: e.target.value })}>
