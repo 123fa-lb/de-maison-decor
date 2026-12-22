@@ -14,6 +14,15 @@ PRODUCT FIDELITY: the attached photos show the seller's real product and are the
 shape, proportions, number of pieces, colours, material, pattern, motifs, joints and any printed text or branding.
 Do not redesign it, add parts, remove parts or swap it for a similar product. Surfaces not visible in the photos are
 the plain, logical continuation of the design, without new decoration.
+The product is always one whole, solid object: never cut it, slice it, punch holes or openings through it, or let the
+background show through any part that is solid in the photos.
+Props that suit the scene (a hot drink in a cup, flowers in a vase, a lit candle in a holder) may be used, but only
+where they really belong: steam rises softly only from the surface of a hot drink inside an open cup or pot, smoke
+only from a lit incense stick or wick, water only inside a vessel. Never let steam, smoke, liquid or light come out
+of the product's body, walls, handle, base or any solid part, and never make the product look broken or leaking.
+COLOUR MATCH: the product's colours, tones and finish must match the photos exactly (same hue, same depth, same
+gloss or matte). Correct only an obvious phone colour cast; never recolour, tint, warm up or brighten the product
+itself to suit the scene.
 """
 
 STRAIGHTEN = """

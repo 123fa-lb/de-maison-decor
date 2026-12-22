@@ -166,12 +166,10 @@ def finish_white(img, fill=.86):
     rim = np.concatenate([arr[:edge].reshape(-1, 3), arr[-edge:].reshape(-1, 3),
                           arr[:, :edge].reshape(-1, 3), arr[:, -edge:].reshape(-1, 3)])
     base = np.median(rim, axis=0)
-    if base.min() > 215:  # lift a grey backdrop to white, channel by channel with a lookup table (little memory)
-        lut = [min(255, round(v * 255 / max(base[c], 1))) for c in range(3) for v in range(256)]
-        arr = np.asarray(img.point(lut))
+    # The product's own colours are never scaled: only background joined to the frame is faded to white below.
     # Background joined to the frame fades smoothly to pure white, so shadows keep a soft edge.
     low = arr.min(axis=2)
-    lab, _ = ndimage.label(low >= 228)
+    lab, _ = ndimage.label(low >= min(228, int(base.min()) - 12))
     border = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
     t = np.clip((251 - low.astype(np.float32)) / 23, 0, 1)
     keep = np.where(np.isin(lab, border[border > 0]), t * t * (3 - 2 * t), np.float32(1)).astype(np.float32)
