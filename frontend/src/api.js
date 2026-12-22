@@ -83,7 +83,7 @@ export function planOf(p, settings) {
   return {
     ...p.counts, white_mode: settings.whiteMode, infographics: p.templates, scene: p.scene, note: p.note,
     heading: p.heading, points: points(p), title: p.title || p.heading, items: items.some(hasSize) ? items : [],
-    dim_style: p.dimStyle || 'angled',
+    dim_style: p.dimStyle || 'angled', auto_text: p.autoText !== false,
   };
 }
 

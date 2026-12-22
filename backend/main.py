@@ -111,6 +111,7 @@ class Plan(BaseModel):
     title: str = Field("", max_length=90)
     items: list[Item] = Field(default_factory=list, max_length=8)
     dim_style: Literal["angled", "upright"] = "angled"
+    auto_text: bool = False  # AI writes the infographic heading / points that are left empty
 
 
 class Settings(BaseModel):
@@ -135,7 +136,9 @@ def _check(sku, plan, photos):
         if not t:
             return f"{sku}: unknown infographic type."
         low, high = t["points"]
-        if not plan.heading.strip():
+        if plan.auto_text and not plan.points:
+            continue
+        if not plan.heading.strip() and not plan.auto_text:
             return f"{sku}: enter the infographic heading."
         if not low <= len(plan.points) <= high:
             return f"{sku}: {t['name']} needs {low} to {high} points; you entered {len(plan.points)}."

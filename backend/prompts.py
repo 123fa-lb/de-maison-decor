@@ -203,13 +203,29 @@ def single(panel, scene, retouch, note, dims):
             + panel_text(panel, scene) + "\n" + _base(retouch) + PHOTO_LOOK + _extra(note, dims))
 
 
-def infographic(template, heading, points, retouch, note, dims):
+def _ai_text(t, heading, points, sku):
+    """Text the seller left empty is written by the model in the same request, so it costs nothing extra."""
+    low, high = t["points"]
+    count = min(max(low, 3), high)
+    parts = [f'Heading: use exactly "{heading}".' if heading else "Heading: write one yourself, 2 to 5 words."]
+    if points:
+        parts.append("Points: use exactly these, spelled as written: " + "; ".join(f'"{p}"' for p in points) + ".")
+    else:
+        parts.append(f"Points: write exactly {count} yourself, each 2 to 5 words.")
+    return ("TEXT: " + " ".join(parts) + f" The product is called \"{sku}\". Text you write must be simple English "
+            "selling points based only on what is clearly visible in the photos (shape, finish, look, use, gifting). "
+            "Never invent numbers, sizes, materials you cannot see, certifications, warranty or claims. Spell every "
+            "word correctly. No other words, logos or watermarks.\n")
+
+
+def infographic(template, heading, points, retouch, note, dims, sku="", auto=False):
     t = TEMPLATES[template]
     lines = "\n".join(f'  {i + 1}. "{p}"' for i, p in enumerate(points))
-    return ("Design one square e-commerce infographic for an Amazon.in / Flipkart listing of the attached product.\n"
-            f"TEMPLATE: {t['name']}.\nLAYOUT: {t['layout']}\n"
+    text = (_ai_text(t, heading, points, sku) if auto else
             "TEXT: use exactly these words, spelled exactly as written, and no other words, numbers, logos or "
-            f'watermarks:\n  Heading: "{heading}"\n{lines}\n'
+            f'watermarks:\n  Heading: "{heading}"\n{lines}\n')
+    return ("Design one square e-commerce infographic for an Amazon.in / Flipkart listing of the attached product.\n"
+            f"TEMPLATE: {t['name']}.\nLAYOUT: {t['layout']}\n" + text +
             "TYPOGRAPHY: an elegant serif for the heading and a clean sans-serif for the points, high contrast, large "
             "enough to read on a phone, all text inside a 6% safe margin, nothing cut off.\n"
             "STYLE: premium Indian home-decor brand; warm ivory, charcoal and muted gold unless the product colours call "

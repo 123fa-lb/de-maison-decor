@@ -72,13 +72,16 @@ export default function ProductCard({ p, patch, copyText, many, templates }) {
       <div className="templates">{templates.map(t => <button key={t.key} className={`template ${p.templates.includes(t.key) ? 'chosen' : ''}`} onClick={() => toggle(t.key)}>
         <Wireframe name={t.key} />{p.templates.includes(t.key) && <span className="tick"><Check size={13} /></span>}
         <strong>{t.name}</strong><small>{t.structure}</small><em>{t.points[0]}-{t.points[1]} points</em></button>)}</div>
+      <label className="field">Text on the infographic<select value={p.autoText === false ? 'own' : 'ai'} onChange={e => patch({ autoText: e.target.value === 'ai' })}>
+        <option value="ai">AI recommended: AI writes whatever I leave empty (same price)</option>
+        <option value="own">I write the heading and points myself</option></select></label>
       <div className="two">
         <div className="stack">
-          <label className="field">Heading (printed on the image)<input maxLength={70} value={p.heading} onChange={e => patch({ heading: e.target.value })}
+          <label className="field">Heading (printed on the image){p.autoText !== false && <span> (optional)</span>}<input maxLength={70} value={p.heading} onChange={e => patch({ heading: e.target.value })}
             placeholder="e.g. Brass Finish Table Clock" /></label>
-          <span className="hint">Gemini writes these words into the image. Keep them short and check the spelling in the preview.</span>
+          <span className="hint">{p.autoText !== false ? 'Leave empty and AI writes a heading and points from the photos and the SKU name. Anything you type is used exactly.' : 'These exact words are printed on the image. Keep them short.'} Check the spelling in the preview.</span>
         </div>
-        <label className="field">Points, one per line {pointRange && <span className={n < pointRange[0] || n > pointRange[1] ? 'warn' : ''}>({n} of {pointRange[0]}-{pointRange[1]})</span>}
+        <label className="field">Points, one per line{p.autoText !== false && !n && ' (optional)'} {pointRange && <span className={n < pointRange[0] || n > pointRange[1] ? 'warn' : ''}>({n} of {pointRange[0]}-{pointRange[1]})</span>}
           <textarea value={p.features} onChange={e => patch({ features: e.target.value })} placeholder={chosen[0]?.hint || 'One point per line'} /></label>
       </div>
     </div>}

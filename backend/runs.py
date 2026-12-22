@@ -57,7 +57,7 @@ def tasks_for(pid, sku, plan, settings):
     """The work for one product. Every task becomes one Gemini request, except the free local ones."""
     q = QUALITY[settings["quality"]]
     common = dict(product=pid, sku=sku, status="pending", error="", images=[], usd=0.0, job="")
-    shared = {k: plan[k] for k in ("scene", "note", "heading", "points", "items", "title", "dim_style")}
+    shared = {k: plan[k] for k in ("scene", "note", "heading", "points", "items", "title", "dim_style", "auto_text")}
     shared["retouch"] = settings["retouch"]
     out = []
 
@@ -115,7 +115,8 @@ def prompt(task):
         return prompts.scene_sheet(task["panels"], p["scene"], p["retouch"], p["note"], dims)
     if task["kind"] == "single":
         return prompts.single(task["panel"], p["scene"], p["retouch"], p["note"], dims)
-    return prompts.infographic(task["template"], p["heading"], p["points"], p["retouch"], p["note"], dims)
+    return prompts.infographic(task["template"], p["heading"], p["points"], p["retouch"], p["note"], dims,
+                               task["sku"], p.get("auto_text", False))
 
 
 def request(task):

@@ -140,6 +140,15 @@ for i in s["images"]:
 text = seen[0][1][2]["request"]["contents"][0]["parts"][0]["text"]
 assert '"Brass Vase"' in text and '"Hand engraved"' in text and "Feature callouts" in text
 
+# AI writes the infographic text that is left empty, in the same single request
+seen.clear()
+s = run(dict(white=0, lifestyle=0, closeup=0, infographics=["callouts"], auto_text=True))
+assert len(seen[0][1]) == 1 and len(s["images"]) == 1, s
+text = seen[0][1][0]["request"]["contents"][0]["parts"][0]["text"]
+assert "write one yourself" in text and "Vase" in text, text
+assert c.post("/api/runs", json={"settings": {}, "products": [{"id": pid, "plan": dict(white=0, lifestyle=0, closeup=0,
+              infographics=["callouts"])}]}).status_code == 422, "without AI text a heading is needed"
+
 # balanced quality makes the white sheet at 4K; instant mode sends requests one by one
 seen.clear()
 s = run(dict(OPTION_A, lifestyle=1, closeup=0, infographics=[]), quality="balanced", speed="instant")

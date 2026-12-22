@@ -22,8 +22,8 @@ function checkProduct(p, settings, templates) {
   const c = p.counts;
   if (settings.whiteMode === 'free' && c.white > p.files.length)
     return `${p.sku}: free white background makes one image per photo and you uploaded ${p.files.length}. Set White Background to ${p.files.length}, or choose AI studio.`;
-  if (p.templates.length) {
-    if (!p.heading.trim()) return `${p.sku}: enter the infographic heading.`;
+  if (p.templates.length && !(p.autoText !== false && !points(p).length)) {
+    if (!p.heading.trim() && p.autoText === false) return `${p.sku}: enter the infographic heading.`;
     const n = points(p).length;
     for (const t of templates.filter(x => p.templates.includes(x.key)))
       if (n < t.points[0] || n > t.points[1]) return `${p.sku}: ${t.name} needs ${t.points[0]} to ${t.points[1]} points; you entered ${n}.`;
@@ -156,7 +156,7 @@ function Studio({ status, onLogout }) {
     } catch (e) { setErrors([e.message]); }
   }
   const startOver = () => { localStorage.removeItem(RUN_KEY); setProducts([]); setResults([]); setRun(null); setErrors([]); setStep(1); };
-  const copyInfographic = src => setProducts(all => all.map(x => ({ ...x, templates: src.templates, heading: src.heading, features: src.features })));
+  const copyInfographic = src => setProducts(all => all.map(x => ({ ...x, templates: src.templates, heading: src.heading, features: src.features, autoText: src.autoText })));
 
   const nav = Object.entries(PAGES).map(([key, [title, , Icon]]) => [key, title, Icon]);
   return <div className="shell">
