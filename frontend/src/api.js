@@ -20,7 +20,7 @@ export const QUALITY = [
   ['best', 'Best: white and lifestyle 4K'],
 ];
 export const SCENES = [
-  ['auto', 'Auto (suits the product)'], ['living', 'Indian living room'], ['entry', 'Entrance console'],
+  ['auto', 'Auto (AI picks from the photo)'], ['living', 'Indian living room'], ['entry', 'Entrance console'],
   ['dining', 'Dining table'], ['heritage', 'Rajasthani heritage home'], ['festive', 'Diwali / festive'],
   ['pooja', 'Pooja corner'], ['bedroom', 'Bedroom'], ['balcony', 'Balcony / sit-out'], ['office', 'Home office'],
 ];

@@ -79,16 +79,31 @@ IN_USE = ("IN USE: first work out what this product is made to hold, carry or sh
           "shelf. The contents sit naturally inside or on the product and never cover its main design, change its "
           "shape or colour, or spill out of it. If it is purely decorative (a figurine, a showpiece, wall art), show it "
           "as it is with nothing added. ")
-AUTO_SCENES = ["living", "entry", "dining", "heritage", "bedroom", "office"]
-CLOSEUP_LOOK = ("tight studio close-up on a seamless pure white background, camera close and slightly above, soft "
-                "even light with real reflections. The product fills the frame and runs off the edges: the crop is "
-                "deliberate, like a premium catalogue detail shot. For a set, show two to four pieces lying side by "
-                "side at the same diagonal angle, overlapping the frame edges")
+# "Auto": the model picks the place from the photos. One line per photo, so the photos of one product differ.
+AUTO_RULE = ("SETTING: study the photos first (what the product is, its use, size, material, colours), then choose the place "
+             "in a real, lived-in Indian home where a buyer would truly keep it: serveware on a dining table or kitchen "
+             "counter, lamps on a bedside, study or console table, clocks and wall art hung on a wall, planters by a window or "
+             "balcony, pooja items in a mandir corner, bath items by a basin, showpieces on a console or shelf. Never an "
+             "unnatural place. Choose wall, surface and light that suit its style and contrast with its colours. ")
+AUTO_SHOTS = [
+    "the most natural place for this product, chosen by the SETTING rule",
+    "a second fitting place, clearly different in surface, wall colour, camera angle and time of day",
+    "a small real-life Indian moment that suits it (evening tea, guests coming, a festive evening), without people",
+    "another fitting corner, seen from a new angle and a little further back",
+]
+CLOSEUP_LOOK = ("CLOSE-UP LOOK: tight studio detail shot on seamless pure white, camera close and slightly above, soft even light, "
+                "100mm macro, crisp focus. The product fills the frame and runs off the edges on purpose, like a premium "
+                "catalogue. Show only detail that really exists in the photos. A set: two to four pieces side by side at "
+                "the same diagonal angle, running off the frame. ")
+# (single product, set)
 CLOSEUPS = [
-    "the working ends (bowls, heads, blades or tops) large in the frame, with the start of the handles",
-    "the handles or body, showing the pattern, texture and finish clearly, with the ends running off the frame",
-    "the finest craftsmanship detail (joint, engraving, rim or motif) filling most of the frame",
-    "the edge and the material thickness, seen from a low angle",
+    ("the KEY HIGHLIGHT: the one feature in the photos that would make a buyer choose it (carving, cut pattern, dial, "
+     "motif, rim, handle or finish), sharp and filling most of the frame",
+     "the working ends (bowls, heads, blades or tops) with their key highlight, and the start of the handles"),
+    ("the second-best highlight, on a different part, with its texture and finish clear",
+     "the handles or bodies, their pattern and finish clear"),
+    ("the finest craftsmanship (joint, engraving, rim or motif)", "the finest craftsmanship detail"),
+    ("the edge and material thickness, from a low angle", "the edges and thickness, from a low angle"),
 ]
 
 # Infographic templates. "structure" is shown to the seller in the app; "layout" is what the model is told.
@@ -178,39 +193,43 @@ def white_single(angle, retouch, note, has_master):
             "about 80% of the frame.\n" + _base(retouch) + WHITE_SET + PHOTO_LOOK + _extra(note, ""))
 
 
-def scene_text(scene, number):
-    key = scene if scene in SCENES else AUTO_SCENES[(number - 1) % len(AUTO_SCENES)]
-    return SCENES[key], scene not in SCENES
-
-
 def panel_text(panel, scene):
+    n = panel["number"] - 1
     if panel["kind"] == "lifestyle":
-        room, _ = scene_text(scene, panel["number"])
-        return (f"LIFESTYLE photo in {room}. The product is the clear hero, in sharp focus, 35-50% of the frame, on a "
-                "real surface with correct perspective, scale and contact shadow; few props, no people, background "
-                "gently out of focus, available window light. For a set, every piece is in the photo.")
-    return (f"CLOSE-UP photo: {CLOSEUP_LOOK}. Focus on {CLOSEUPS[(panel['number'] - 1) % 4]}. 100mm macro, crisp "
-            "focus, only detail that really exists in the attached photos.")
+        place = SCENES.get(scene) or AUTO_SHOTS[n % len(AUTO_SHOTS)]
+        return f"LIFESTYLE photo: {place}."
+    one, many = CLOSEUPS[n % len(CLOSEUPS)]
+    return f"CLOSE-UP photo of {one}. If it is a set: {many}."
+
+
+def _rules(panels, scene):
+    """The rules for the kinds of photo asked for, written once however many photos there are."""
+    kinds = {p["kind"] for p in panels}
+    out = ""
+    if "lifestyle" in kinds:
+        out += ("" if scene in SCENES else AUTO_RULE) + (
+            "LIFESTYLE LOOK: the product is the clear hero, in sharp focus, 35-50% of the frame, on a real surface with "
+            "correct perspective, scale and contact shadow; few props, no people, background gently out of focus, "
+            "available light; the room slightly imperfect, never a showroom render. A set: every piece is in the "
+            "photo. ") + IN_USE
+    if "closeup" in kinds:
+        out += CLOSEUP_LOOK + "Nothing is added to close-ups. "
+    return out + "\n"
 
 
 def scene_sheet(panels, scene, retouch, note, dims):
     cells = ["top-left", "top-right", "bottom-left", "bottom-right"]
     lines = "\n".join(f"- {c}: {panel_text(p, scene)}" for c, p in zip(cells, panels))
-    auto = (" If the product would not naturally be used in a chosen room, use the ordinary Indian home setting "
-            "where it really belongs." if scene not in SCENES else "")
     return ("Create ONE square image made of four separate photographs of the attached product in a 2 x 2 grid. "
             "The four photos are separated by thin straight pure white gutters (about 1% of the width) and there is no "
-            "outer border; each photo fills its quarter edge to edge. No captions, numbers or text.\n" + lines + auto +
-            "\nEvery photo shows the same physical product, for an Amazon.in / Flipkart home-decor listing. Rooms look "
-            "lived-in and slightly imperfect, never like a showroom render. " + IN_USE + "Close-up photos stay on "
-            "plain white with nothing added.\n" + _base(retouch) + PHOTO_LOOK +
-            _extra(note, dims))
+            "outer border; each photo fills its quarter edge to edge. No captions, numbers or text.\n" + lines +
+            "\nEvery photo shows the same physical product, for an Amazon.in / Flipkart home-decor listing.\n" +
+            _rules(panels, scene) + _base(retouch) + PHOTO_LOOK + _extra(note, dims))
 
 
 def single(panel, scene, retouch, note, dims):
     return ("Create one photograph of the attached product for an Amazon.in / Flipkart home-decor listing. "
-            + panel_text(panel, scene) + (" " + IN_USE if panel["kind"] == "lifestyle" else "") + "\n" + _base(retouch)
-            + PHOTO_LOOK + _extra(note, dims))
+            + panel_text(panel, scene) + "\n" + _rules([panel], scene) + _base(retouch) + PHOTO_LOOK + _extra(note, dims))
 
 
 def _ai_text(t, heading, points, sku):

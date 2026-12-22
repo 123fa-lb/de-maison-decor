@@ -143,6 +143,10 @@ for i in s["images"]:
     assert im.size == (2000, 2000), (i, im.size)
 sheet = seen[0][1][1]["request"]["contents"][0]["parts"][0]["text"]
 assert "IN USE" in sheet and "flowers" in sheet, "lifestyle photos show the product in use"
+assert "SETTING: study the photos" in sheet and "KEY HIGHLIGHT" in sheet, "auto setting and highlight come from the photo"
+from backend import prompts  # noqa: E402
+fixed = prompts.single({"kind": "lifestyle", "number": 1}, "pooja", True, "", "")
+assert prompts.SCENES["pooja"] in fixed and "SETTING: study" not in fixed, "a room the seller picks is kept"
 assert "IN USE" not in seen[0][1][0]["request"]["contents"][0]["parts"][0]["text"], "white photos stay plain"
 text = seen[0][1][2]["request"]["contents"][0]["parts"][0]["text"]
 assert '"Brass Vase"' in text and '"Hand engraved"' in text and "Feature callouts" in text
