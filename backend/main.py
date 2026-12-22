@@ -1,444 +1,222 @@
-from contextlib import closing
-from io import BytesIO
-from urllib.parse import quote
-from fastapi import FastAPI, File, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-
-app = FastAPI(title="Maison Studio API", version="1.1.0")
-from backend.auth import router as auth_router, protect_api, allowed_origins
-from backend.auth import database
-app.include_router(auth_router)
-app.middleware("http")(protect_api)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=allowed_origins(),
-    allow_methods=["*"], allow_headers=["*"],
-    # DEMAISON_CORS_HEADERS_V1: X-DeMaison-Dimension-Verified was missing, so the browser hid the verification
-    # result from the frontend and a FAILED multi-item image could still be approved.
-    # DEMAISON_CLIENT_MESSAGES_V5: the app shows X-DeMaison-Review / X-DeMaison-Client-Message (professional text);
-    # technical diagnostics (X-DeMaison-QA-Warnings ...) are no longer exposed to the browser - see the backend log.
-    expose_headers=["X-DeMaison-QA", "X-DeMaison-Dimension-Mode", "X-DeMaison-Pieces",
-                    "X-DeMaison-Dimension-Verified", "X-Closeup-QA", "X-Closeup-Mode", "X-DeMaison-Infographic-Theme", "X-DeMaison-Infographic-Design",
-                    "X-DeMaison-Infographic-Check", "X-DeMaison-Product-Count", "X-DeMaison-Dimension-Checks",
-                    "X-DeMaison-Review", "X-DeMaison-Client-Message", "X-DeMaison-White-Mode", "X-DeMaison-History"],
-)
-
-@app.get("/")
-def home():
-    return {"app": "Maison Studio", "status": "running"}
-
-@app.get("/api/health")
-def health():
-    return {"success": True, "message": "Maison Studio backend connected"}
-
-
-# DEMAISON_MEMORY_V5: login-protected memory status, to verify the Render instance after deployment.
-@app.get("/api/maison/memory")
-def memory_status():
-    from backend.services import memory_guard
-    rss, peak = memory_guard.usage_mb()
-    return {"rss_mb": round(rss, 1) if rss else None, "peak_mb": round(peak, 1) if peak else None,
-            "low_memory_mode": memory_guard.low_memory_mode(),
-            "heavy_segmentation_model_loaded": memory_guard.rembg_loaded()}
-
-from starlette.concurrency import run_in_threadpool
-
-
-@app.post("/api/generate/white")
-@app.post("/api/white-test")
-async def generate_white(file: UploadFile = File(...)):
-    from backend.services.studio_generator import generate
-    return await generate([file], "white")
-
-
 import logging
+import os
 import threading
 from io import BytesIO
 from pathlib import Path
-from datetime import datetime, time, timedelta, timezone
-from decimal import Decimal
+from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import File, Form, UploadFile, HTTPException
-from fastapi.responses import Response
-from PIL import Image, ImageOps, ImageDraw, ImageFont
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / ".env")
 
-from backend import usage as image_usage
-from backend.services import client_messages as cm
-from backend.services import gemini_client
-from backend.usage import record as maison_record
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+from PIL import Image, ImageOps  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
-MAISON_CATEGORIES = {
-    "white": "White Background",
-    "closeup": "Close-up",
-    "lifestyle": "Lifestyle",
-    "infographic": "Infographic",
-    "dimension": "Dimension",
-}
+from . import auth, gemini, local_tools as local, prompts, runs, store  # noqa: E402
 
-@app.get("/api/maison/usage")
-def maison_usage():
-    return {
-        **image_usage.totals(),
-        "configured": bool(gemini_client.configured_key()),
-        "model": gemini_client.image_model(),
-        "balance_inr": None,
-        "balance_note": "View your current balance in Google AI Studio Billing.",
-    }
+app = FastAPI(title="Product Studio", docs_url=None, redoc_url=None, openapi_url=None)
+USD_INR = float(os.getenv("USD_INR", "90"))
+MAX_BYTES = 25 * 1024 * 1024
+_product_locks, _guard = {}, threading.Lock()
+log = logging.getLogger("studio")
+
+app.middleware("http")(auth.protect)
+app.add_middleware(CORSMiddleware, allow_origins=auth.allowed_origins(), allow_credentials=True,
+                   allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Content-Type"])
+app.include_router(auth.router)
 
 
-def maison_prompt(category, sku, note, width, height, depth, unit, variation):
-    preserve = """
-You are an expert luxury e-commerce product photographer.
-Edit the PROVIDED PRODUCT PHOTO. The photo is the source of truth.
-Keep the product's exact shape, proportions, material, stitching,
-surface texture, pattern, branding, and original colors.
-Do not replace the product with a similar-looking item.
-Do not invent product features or accessories.
-Create one polished commercial product image.
-Square composition, professional lighting, natural shadows,
-clean edges, no watermark, no unrelated text.
-"""
-
-    instructions = {
-        "white": """
-Create a professional marketplace packshot.
-Pure white (#FFFFFF) background.
-Entire product visible and centered.
-Soft realistic contact shadow.
-Do not remove genuine product components.
-""",
-        "closeup": """
-Create a premium close-up detail photograph of the actual product.
-Show a meaningful material, stitching, finish, texture or craftsmanship
-detail visible in the reference. Do not invent microscopic detail.
-Professional studio macro photography.
-""",
-        "lifestyle": """
-Place this exact product naturally into a premium,
-realistic interior appropriate for its use.
-Tasteful modern decor, beautiful natural lighting,
-photorealistic commercial photography.
-Keep the product clearly visible and recognizable.
-""",
-        "infographic": """
-Create a refined luxury e-commerce product infographic.
-Use an elegant minimal layout, restrained typography,
-clear visual hierarchy, and the actual product photo.
-Only use verified product details from the user instructions.
-Do not invent features, materials, benefits or measurements.
-""",
-        "dimension": """
-Create a premium e-commerce dimension image.
-Keep the complete product visible against a clean neutral background.
-Leave clear negative space for dimension labels.
-Do not invent numerical measurements.
-"""
-    }
-
-    prompt = (
-        preserve
-        + "\nTASK:\n" + instructions[category]
-        + f"\nSKU: {sku}\nVariation: {variation}\n"
-        + f"\nAdditional customer instructions: {note or 'None'}\n"
-    )
-
-    if category == "dimension":
-        prompt += (
-            f"\nActual dimensions provided by customer: "
-            f"width={width or 'not provided'}, "
-            f"height={height or 'not provided'}, "
-            f"depth={depth or 'not provided'}, unit={unit}.\n"
-            "Do not render numerical measurement text. "
-            "The application will overlay verified measurements."
-        )
-
-    return prompt
-
-def maison_dimension_overlay(image, width, height, depth, unit):
-    """Add verified measurements, never AI-guessed numbers."""
-    entries = [
-        ("W", width),
-        ("H", height),
-        ("D", depth),
-    ]
-    entries = [(label, value) for label, value in entries if str(value).strip()]
-    if not entries:
-        return image
-
-    image = image.convert("RGB")
-    draw = ImageDraw.Draw(image)
-    w, h = image.size
-
+def _warm_up():
+    """Connect to the database before the first sign-in, then finish runs a restart interrupted."""
     try:
-        font_path = r"C:\Windows\Fonts\arialbd.ttf"
-        font = ImageFont.truetype(font_path, max(25, w // 34))
-    except Exception:
-        font = ImageFont.load_default()
+        store.init()
+        store.cleanup()
+        runs.resume()
+    except Exception as exc:  # the app still starts; sign-in reports the problem
+        log.warning("Database not ready at start (%s)", type(exc).__name__)
 
-    labels = "    ".join(f"{label}: {value} {unit}" for label, value in entries)
 
-    box_h = max(95, h // 11)
-    draw.rounded_rectangle(
-        (w * .06, h - box_h - 25, w * .94, h - 25),
-        radius=18,
-        fill=(245, 243, 239),
-        outline=(210, 204, 195),
-        width=2
-    )
-    draw.text(
-        (w // 2, h - box_h // 2 - 25),
-        labels,
-        font=font,
-        fill=(35, 34, 32),
-        anchor="mm"
-    )
-    return image
+threading.Thread(target=_warm_up, daemon=True).start()
 
-@app.post("/api/maison/generate")
-async def maison_generate(
-    file: UploadFile = File(...),
-    category: str = Form(...),
-    sku: str = Form("Product"),
-    note: str = Form(""),
-    width: str = Form(""),
-    height: str = Form(""),
-    depth: str = Form(""),
-    unit: str = Form("cm"),
-    variation: int = Form(1)
-):
-    if category not in MAISON_CATEGORIES:
-        raise HTTPException(400, "Unsupported image category")
-    if category in ("white", "closeup"):
-        from backend.services.studio_generator import generate
-        return await generate([file], category, sku=sku, variation=variation, note=note)
-    if category == "dimension":
-        from backend.services.studio_generator import _local_dimension_response, single_dim
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/api/status")
+def status():
+    return {"ai_ready": gemini.demo_mode() or bool(gemini.api_key()), "demo": gemini.demo_mode(),
+            "model": gemini.MODEL, "prices": gemini.IMAGE_PRICE, "batch_factor": gemini.BATCH, "input_per_m": gemini.INPUT_PER_M,
+            "quality": runs.QUALITY, "redo_size": runs.REDO_SIZE, "max_refs": runs.MAX_REFS, "usd_inr": USD_INR,
+            "keep_days": store.KEEP_DAYS, "templates": [dict(key=k, name=t["name"], structure=t["structure"], hint=t["hint"],
+                                                             points=t["points"]) for k, t in prompts.TEMPLATES.items()]}
+
+
+# ------------------------------------------------------------------ products
+
+@app.post("/api/products")
+def create_product(sku: str = Form("Product"), files: list[UploadFile] = File(...)):
+    photos = []
+    for f in files[:6]:
+        data = f.file.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise HTTPException(413, f"{f.filename} is larger than 25 MB.")
         try:
-            spec = single_dim.single_dimension_spec(width, height, depth, unit)
-        except single_dim.DimensionInputError as exc:
-            raise HTTPException(422, str(exc)) from None
-        return await _local_dimension_response([file], None, spec, width, height, depth, unit, "", sku, variation, False)
-
-    return await run_in_threadpool(_legacy_gemini_generate, file, category, sku, note, width, height, depth, unit, variation)
-
-
-def _legacy_gemini_generate(file, category, sku, note, width, height, depth, unit, variation):
-    from google.genai import types
-    from backend.services import catalog_quality
-    from backend.services.infographic_prompt import build_infographic_prompt
-    from backend.services.studio_generator import _UsageMeter, _meter_tokens
-
-    key = gemini_client.configured_key()
-    model = gemini_client.image_model()
-
-    if not key:
-        raise HTTPException(503, cm.GENERATION_FAILED)
-
-    data = file.file.read(20 * 1024 * 1024 + 1)
-
-    if not data or len(data) > 20 * 1024 * 1024:
-        raise HTTPException(413, "Image missing or exceeds 20 MB")
-
-    meter = None
-    try:
-        with Image.open(BytesIO(data)) as source:
-            if source.width * source.height > 50_000_000:
-                raise HTTPException(413, "Image dimensions too large")
-            reference = ImageOps.exif_transpose(source).convert("RGB")
-            reference.thumbnail((2048, 2048))
-
-        source_buffer = BytesIO()
-        reference.save(source_buffer, "JPEG", quality=94)
-
-        if category == "closeup":
-            from backend.services.closeup_multi import build_auto_closeup_prompt
-            prompt = build_auto_closeup_prompt(note)
-        elif category == "infographic":
-            prompt = build_infographic_prompt(note)
-        else:
-            from backend.services.photo_finish import FINISHING
-            prompt = maison_prompt(category, sku, note, width, height, depth, unit, variation) + "\n\n" + FINISHING
-
-        original = types.Part.from_bytes(data=source_buffer.getvalue(), mime_type="image/jpeg")
-        parts = [original, types.Part.from_text(text=prompt)]
-        config = types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"],
-                                             image_config=types.ImageConfig(aspect_ratio="1:1"))
-        meter = _UsageMeter(gemini_client.connect(key))
-        with closing(meter) as client:
-            response = gemini_client.generate_image(
-                client.models,
-                model=model,
-                contents=[types.Content(role="user", parts=parts)],
-                config=config,
-            )
-
-            image_bytes = gemini_client.first_image_bytes(response)
-            if not image_bytes:
-                raise gemini_client.NoImageError("Gemini returned no final image")
-            catalog_status = None
-            if category in ("closeup", "infographic"):
-                image_bytes, catalog_status = catalog_quality.check_generated(
-                    f"{sku}/{category} #{variation}", client, types, model, config, parts, image_bytes, response,
-                    category=category, originals=[original], note=note,
-                )
-                if image_bytes is None:
-                    raise HTTPException(422, cm.GENERATION_FAILED)
-
-        with Image.open(BytesIO(image_bytes)) as generated:
-            generated = ImageOps.exif_transpose(generated).convert("RGB")
-
-            # 2000x2000 delivery canvas; not a claim of native 2K detail.
-            canvas = Image.new("RGB", (2000, 2000), "white")
-            fitted = ImageOps.contain(
-                generated, (2000, 2000), Image.Resampling.LANCZOS
-            )
-            canvas.paste(
-                fitted,
-                ((2000 - fitted.width) // 2,
-                 (2000 - fitted.height) // 2)
-            )
-
-            if category == "dimension":
-                canvas = maison_dimension_overlay(
-                    canvas, width, height, depth, unit
-                )
-
-            output = BytesIO()
-            canvas.save(
-                output,
-                "JPEG",
-                quality=95,
-                subsampling=0
-            )
-
-        maison_record(
-            sku, category, model, True,
-            *_meter_tokens(meter), variation=variation, provider_calls=meter.calls,
-        )
-
-        headers = {
-            "Cache-Control": "no-store",
-            "X-DeMaison-SKU": quote(sku[:180], safe=""),
-            "X-DeMaison-Category": category,
-        }
-        if catalog_status:
-            headers.update(cm.headers(*cm.status("ready" if catalog_status == "passed" else "review")))
-        return Response(content=output.getvalue(), media_type="image/jpeg", headers=headers)
-
-    except HTTPException:
-        if meter is not None:
-            maison_record(sku, category, model, False, *_meter_tokens(meter),
-                          variation=variation, provider_calls=meter.calls)
-        raise
-    except Exception as exc:
-        maison_record(sku, category, model, False, *_meter_tokens(meter), variation=variation,
-                      provider_calls=meter.calls if meter else None)
-        print(f"[MAISON GEMINI] {category}: {gemini_client.error_summary(exc)}", flush=True)
-        raise HTTPException(502, cm.GENERATION_FAILED) from None
+            with Image.open(BytesIO(data)) as im:
+                if im.width * im.height > 60_000_000:
+                    raise HTTPException(413, f"{f.filename} has too many pixels.")
+                im = ImageOps.exif_transpose(im)
+                if im.mode in ("RGBA", "LA", "P"):
+                    im = im.convert("RGBA")
+                    flat = Image.new("RGB", im.size, "white")
+                    flat.paste(im, (0, 0), im)
+                    im = flat
+                im = im.convert("RGB")
+        except (OSError, Image.DecompressionBombError):
+            raise HTTPException(422, f"{f.filename} is not a readable image.")
+        im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+        photos.append(im)
+    pid, path = store.new_product(sku.strip()[:80] or "Product")
+    for i, im in enumerate(photos):
+        im.save(path / f"ref{i}.jpg", "JPEG", quality=95, subsampling=0)
+        store.keep(pid, f"ref{i}.jpg")
+    return {"id": pid}
 
 
-from backend.services.studio_generator import router as studio_router
-app.include_router(studio_router)
+class Item(BaseModel):
+    name: str = Field("", max_length=40)
+    length: str = ""
+    breadth: str = ""
+    height: str = ""
+    diameter: str = ""
+    unit: Literal["cm", "mm", "in"] = "cm"
 
 
+class Plan(BaseModel):
+    white: int = Field(4, ge=0, le=5)
+    white_mode: Literal["ai", "free"] = "ai"
+    lifestyle: int = Field(2, ge=0, le=4)
+    closeup: int = Field(2, ge=0, le=4)
+    infographics: list[str] = Field(default_factory=list, max_length=2)
+    dimension: int = Field(0, ge=0, le=1)
+    scene: str = Field("auto", max_length=20)
+    note: str = Field("", max_length=600)
+    heading: str = Field("", max_length=70)
+    points: list[str] = Field(default_factory=list, max_length=8)
+    title: str = Field("", max_length=90)
+    items: list[Item] = Field(default_factory=list, max_length=8)
+    dim_style: Literal["angled", "upright"] = "angled"
 
-# DE MAISON DECOR: date-wise per-image usage report (no provider credentials exposed).
-from fastapi import Query
-from pydantic import BaseModel, Field
+
+class Settings(BaseModel):
+    quality: Literal["economy", "balanced", "best"] = "economy"
+    speed: Literal["batch", "instant"] = "batch"
+    retouch: bool = True
 
 
-class CreditCheckpoint(BaseModel):
-    starting_balance_inr: Decimal = Field(ge=0, le=1_000_000_000, decimal_places=2)
-    usd_inr: Decimal = Field(gt=0, le=1000, decimal_places=4)
+class Order(BaseModel):
+    id: str
+    plan: Plan
 
 
-@app.put("/api/maison/credits")
-def set_credit_checkpoint(body: CreditCheckpoint):
-    settings = image_usage.save_credit_checkpoint(body.starting_balance_inr, body.usd_inr)
-    return image_usage.balance_estimate(settings)
+class RunRequest(BaseModel):
+    settings: Settings
+    products: list[Order] = Field(min_length=1, max_length=200)
 
 
-@app.get("/api/maison/report")
-def maison_report_v2(date: str = Query(default=""), days: int = Query(default=7, ge=1, le=365)):
-    tz = timezone(timedelta(hours=5, minutes=30))
-    try:
-        end = datetime.strptime(date, "%Y-%m-%d").date() if date else datetime.now(tz).date()
-        start = end - timedelta(days=days - 1)
-        start_utc = datetime.combine(start, time.min, tz).astimezone(timezone.utc).isoformat()
-        end_utc = datetime.combine(end + timedelta(days=1), time.min, tz).astimezone(timezone.utc).isoformat()
-    except (ValueError, OverflowError):
-        raise HTTPException(400, "Use a valid YYYY-MM-DD date") from None
+def _check(sku, plan, photos):
+    for key in plan.infographics:
+        t = prompts.TEMPLATES.get(key)
+        if not t:
+            return f"{sku}: unknown infographic type."
+        low, high = t["points"]
+        if not plan.heading.strip():
+            return f"{sku}: enter the infographic heading."
+        if not low <= len(plan.points) <= high:
+            return f"{sku}: {t['name']} needs {low} to {high} points; you entered {len(plan.points)}."
+    if plan.white and plan.white_mode == "free" and plan.white > photos:
+        return f"{sku}: free white background makes one image per photo and there are {photos} photo(s)."
+    if plan.dimension and not runs.size_text([i.model_dump() for i in plan.items]):
+        return f"{sku}: enter at least one measurement for the dimension image."
+    return ""
 
-    settings = image_usage.credits_settings()
-    rate = image_usage.fx_rate(settings)
-    records = []
-    products = {}
-    for row in image_usage.rows_between(start_utc, end_utc):
-        try:
-            local = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).astimezone(tz)
-        except (ValueError, TypeError):
+
+@app.post("/api/runs")
+def create_run(body: RunRequest):
+    tasks, problems = [], []
+    for order in body.products:
+        path = store.product_dir(order.id)
+        if not path:
+            raise HTTPException(404, "A product is no longer on the server. Upload it again.")
+        sku, plan = store.sku_of(path), order.plan
+        plan.points = [p.strip()[:80] for p in plan.points if p.strip()]
+        problem = _check(sku, plan, len(list(path.glob("ref*.jpg"))))
+        if problem:
+            problems.append(problem)
             continue
-        estimate, partial = image_usage.cost_usd(row)
-        cost = estimate * rate
-        sku = row.get("sku") or "Product"
-        product = products.setdefault(sku, {"sku": sku, "images": 0, "requests": 0,
-                                            "unpriced_requests": 0, "cost": Decimal(0)})
-        product["images"] += int(bool(row["success"]))
-        product["requests"] += 1
-        product["unpriced_requests"] += int(partial)
-        product["cost"] += cost
-        provider_calls = row.get("provider_calls")
-        records.append({
-            "id": str(row["_id"]), "created_at": row["created_at"], "date": local.date().isoformat(),
-            "time": local.strftime("%I:%M %p"), "sku": sku, "category": row["category"],
-            "model": row["model"], "success": bool(row["success"]), "input_tokens": row.get("input_tokens"),
-            "output_tokens": row.get("output_tokens"), "variation": row.get("variation") or 1,
-            "regeneration": bool(row.get("regeneration")),
-            "provider_requests": len(provider_calls) if provider_calls is not None else None,
-            "cost_inr": None if partial and not cost else image_usage.amount_inr(cost),
-            "estimated_cost_usd": None if partial and not estimate else round(float(estimate), 6),
-            "cost_status": "Local processing" if row["model"].startswith("local-") else (
-                "Partial estimate" if partial and estimate else "Estimate unavailable" if partial else "Estimated"
-            ),
-        })
-    total = len(records)
-    retries = sum(row["regeneration"] for row in records)
-    return {
-        "start_date": start.isoformat(), "end_date": end.isoformat(),
-        "requests": total, "successful": sum(row["success"] for row in records),
-        "regenerations": retries, "regeneration_rate": round(retries / total * 100, 1) if total else 0,
-        "input_tokens": sum(row["input_tokens"] or 0 for row in records),
-        "output_tokens": sum(row["output_tokens"] or 0 for row in records),
-        "credits": image_usage.balance_estimate(settings),
-        "skus": [{"sku": product["sku"], "images": product["images"], "requests": product["requests"],
-                  "unpriced_requests": product["unpriced_requests"],
-                  "estimated_cost_inr": image_usage.amount_inr(product["cost"])}
-                 for product in products.values()],
-        "verified_balance_inr": None, "records": records,
-    }
+        data = plan.model_dump()
+        tasks += runs.tasks_for(order.id, sku, data, body.settings.model_dump())
+    if problems:
+        raise HTTPException(422, {"message": " ".join(problems), "stop": False})
+    if not tasks:
+        raise HTTPException(422, {"message": "Choose at least one image.", "stop": False})
+    if any(runs.is_ai(t) for t in tasks) and not (gemini.demo_mode() or gemini.api_key()):
+        raise HTTPException(422, {"message": "AI images need a Gemini API key in the .env file.", "stop": True})
+    return runs.summary(runs.start(tasks, body.settings.speed))
 
 
-# De Maison Decor generated-image archive (30-day retention)
-from backend.image_history import router as image_history_router, archive_generated_image, start_history_cleanup
-app.include_router(image_history_router)
-app.middleware("http")(archive_generated_image)
-start_history_cleanup()
+@app.get("/api/runs/{rid}")
+def run_status(rid: str):
+    run = runs.get(rid)
+    if not run:
+        raise HTTPException(404, "This run is no longer on the server.")
+    return runs.summary(run)
 
 
-def initialize_indexes():
-    try:
-        db = database()
-        db.sessions.create_index("expires_at", expireAfterSeconds=0)
-        db.image_usage.create_index("created_at")
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Database indexes could not be initialized (%s)", type(exc).__name__)
+@app.post("/api/images/{iid}/redo")
+def redo(iid: str):
+    row = store.image_row(iid)
+    if not row:
+        raise HTTPException(404, "Image not found.")
+    with _guard:
+        lock = _product_locks.setdefault(row["product"], threading.Lock())
+    with lock:
+        try:
+            new, usd = runs.redo(row)
+            runs.replace(row["run"], row["id"], new["id"])
+        except local.LocalError as exc:
+            raise HTTPException(422, {"message": str(exc), "stop": False})
+        except gemini.AIError as exc:
+            raise HTTPException(502, {"message": str(exc), "stop": exc.stop})
+    return {"image": new, "usd": usd, "replaces": row["id"]}
 
 
-@app.on_event("startup")
-def start_index_setup():
-    threading.Thread(target=initialize_indexes, daemon=True, name="maison-index-setup").start()
+# ------------------------------------------------------------------ results
+
+@app.get("/api/images")
+def images():
+    return store.recent()
+
+
+@app.get("/api/images/{iid}")
+def image(iid: str, thumb: int = 0):
+    data = store.image_bytes(iid, bool(thumb))
+    if not data:
+        raise HTTPException(404, "Image not found.")
+    # An image never changes once made, so the browser keeps it: switching tabs or pages does not load it again.
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000, immutable"})
+
+
+@app.get("/api/usage")
+def usage():
+    return store.usage()
+
+
+dist = ROOT / "frontend" / "dist"
+if dist.is_dir():
+    app.mount("/", StaticFiles(directory=dist, html=True), name="site")

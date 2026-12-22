@@ -52,3 +52,12 @@ DeMaison_*Installer.py
 Setup_De_Maison_Direct.ps1
 setup_client.py
 # NOTE: V4.3 also ignored "test_*.py" - removed in V5, it would hide the regression tests in backend/tests/.
+.env
+.venv/
+.cache/
+.claude/
+data/
+node_modules/
+dist/
+__pycache__/
+tests/__pycache__/

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, ArrowRight, ShieldCheck } from 'lucide-react';
 import './auth.css';
 
-const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+import { API } from './api';
 
 async function authRequest(path, options, timeout, controller = new AbortController()) {
   const timer = setTimeout(() => controller.abort(), timeout);
