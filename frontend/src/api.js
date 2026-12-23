@@ -33,21 +33,50 @@ export const hasSize = item => SIDES.some(([k]) => Number(item[k]) > 0);
 export const API = '';
 export const imageUrl = (id, thumb) => `${API}/api/images/${id}${thumb ? '?thumb=1' : ''}`;
 
+// The free server sleeps when nobody uses it and needs about a minute to start. Until then the host itself answers, not the
+// studio: such an answer is never JSON. Opening the server's own address starts it; signing in still goes through this site.
+const SERVER = 'https://de-maison-decor.onrender.com';
+const pause = ms => new Promise(ok => setTimeout(ok, ms));
+export const fromHost = r => [429, 502, 503, 504].includes(r.status) && !/json/.test(r.headers.get('content-type') || '');
+let starting = null;
+/** Starts the server if it sleeps and waits until it answers. False when it did not start in time. */
+export function serverReady(limit = 150000) {
+  starting ||= (async () => {
+    const end = Date.now() + limit;
+    for (let first = true; Date.now() < end; first = false) {
+      try {
+        const r = await fetch(`${API}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+        if (r.ok && (await r.json()).ok) return true;
+      } catch { /* not up yet */ }
+      if (first && !/^(localhost|127\.0\.0\.1)$/.test(window.location.hostname))
+        fetch(`${SERVER}/api/health`, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).catch(() => {});
+      await pause(4000);
+    }
+    return false;
+  })().finally(() => { starting = null; });
+  return starting;
+}
+
 export async function api(path, options) {
   let r;
   for (let attempt = 0; ; attempt++) {
-    try { r = await fetch(API + path, { credentials: 'include', ...options }); break; }
+    try {
+      r = await fetch(API + path, { credentials: 'include', ...options });
+      // Stopped by the host before it reached the studio. A 429 was never passed on, so it is safe to send anything again.
+      if (attempt < 2 && fromHost(r) && (r.status === 429 || (options?.method || 'GET') === 'GET') && await serverReady()) continue;
+      break;
+    }
     catch {
       // The server may be waking up: a reading request is tried again, a request that creates images never is.
       if ((options?.method || 'GET') !== 'GET' || attempt === 2) throw new Error('The studio server is not responding. Please try again in a moment.');
-      await new Promise(ok => setTimeout(ok, 3000));
+      await pause(3000);
     }
   }
   const data = await r.json().catch(() => ({}));
   if (r.ok) return data;
   if (r.status === 401) window.dispatchEvent(new Event('maison-auth-expired'));
   const d = data.detail;
-  const error = new Error(d?.message || (typeof d === 'string' ? d : `Request failed (HTTP ${r.status}).`));
+  const error = new Error(d?.message || (typeof d === 'string' ? d : fromHost(r) ? 'The studio server is starting. Please try again in a minute.' : `Request failed (HTTP ${r.status}).`));
   error.stop = d?.stop || r.status === 401 || r.status === 403;
   throw error;
 }
