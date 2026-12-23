@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, Eye, Search } from 'lucide-react';
+import { Download, Eye, Pencil, Search } from 'lucide-react';
 import { api, download, post, rupees, titleOf } from './api';
 import Pic from './Pic';
 import Preview from './Preview';
@@ -70,23 +70,30 @@ const money = inr => (inr < 0 ? '-' : '') + rupees(Math.abs(inr), 1);
 /** The balance of the AI account. The amount is typed in once; every image then takes its cost off by itself. */
 function Credits({ credits, onChange }) {
   const [amount, setAmount] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [editing, setEditing] = useState(false);  // correcting the balance instead of adding to it
   const value = Number(amount), ok = amount.trim() !== '' && value >= 0;
   async function save(how) {
     setBusy(true); setError('');
-    try { onChange(await post('/api/credits', { amount: value, how })); setAmount(''); } catch (e) { setError(e.message); }
+    try { onChange(await post('/api/credits', { amount: value, how })); setAmount(''); setEditing(false); } catch (e) { setError(e.message); }
     setBusy(false);
+  }
+  function edit(on) {
+    setEditing(on); setError(''); setAmount(on ? String(Math.max(0, Math.round(credits.left * 100) / 100)) : '');
   }
   const low = credits && credits.left < LOW;
   return <section className="panel wallet">
-    <div><small>AI credit left</small><strong className={low ? 'warn' : ''}>{credits ? money(credits.left) : 'Not added yet'}</strong>
+    <div><small>AI credit left</small><div className="balance"><strong className={low ? 'warn' : ''}>{credits ? money(credits.left) : 'Not added yet'}</strong>
+      {credits && !editing && <button type="button" className="secondary" onClick={() => edit(true)}><Pencil size={15} /> Edit</button>}</div>
       {credits ? <><div className="bar"><span style={{ width: `${credits.added > 0 ? Math.max(0, Math.min(100, credits.left / credits.added * 100)) : 0}%` }} /></div>
         <small>{money(credits.added)} added, {money(credits.used)} used{low && '. Low: add credit to your AI account.'}</small></>
         : <small>Type the balance your AI account shows. Every image then takes its cost off.</small>}</div>
-    <form onSubmit={e => { e.preventDefault(); if (ok && value > 0) save('add'); }}>
-      <label className="field">Amount in ₹<input type="number" min="0" step="any" value={amount} onChange={e => setAmount(e.target.value)} placeholder="500" /></label>
-      <div className="row-btns"><button className="primary" disabled={busy || !ok || !value}>Add credit</button>
-        {credits && <button type="button" className="secondary" disabled={busy || !ok} onClick={() => save('set')}>Set as balance</button>}</div>
-      <p className="hint">{credits ? 'Bought more? Add credit. If your AI account shows a different balance, type that and press Set as balance.' : 'This is only a note here. No money is paid from this page.'}</p>
+    <form onSubmit={e => { e.preventDefault(); if (editing ? ok : ok && value > 0) save(editing ? 'set' : 'add'); }}>
+      <label className="field">{editing ? 'Correct balance in ₹' : 'Amount in ₹'}<input key={editing ? 'edit' : 'add'} autoFocus={editing} type="number" min="0" step="any" value={amount} onChange={e => setAmount(e.target.value)} placeholder="500" /></label>
+      <div className="row-btns">{editing
+        ? <><button className="primary" disabled={busy || !ok}>Save balance</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => edit(false)}>Cancel</button></>
+        : <button className="primary" disabled={busy || !ok || !value}>Add credit</button>}</div>
+      <p className="hint">{editing ? 'This replaces the balance. Type what your AI account shows now.' : credits ? 'Bought more? Type the amount and press Add credit. Typed a wrong amount? Press Edit next to the balance.' : 'This is only a note here. No money is paid from this page.'}</p>
       {error && <div className="error">{error}</div>}
     </form>
   </section>;
