@@ -12,7 +12,7 @@ export const ORDER = CATEGORIES.map(c => c.key);
 
 // The packages from the cost proposal.
 export const PACKAGES = [
-  { name: 'Option A', counts: { white: 4, lifestyle: 2, closeup: 2, dimension: 0 }, infographics: 1 },
+  { name: 'Option A', counts: { white: 2, lifestyle: 2, closeup: 2, dimension: 0 }, infographics: 2 },
   { name: 'Option B', counts: { white: 5, lifestyle: 4, closeup: 2, dimension: 0 }, infographics: 2 },
 ];
 export const QUALITY = [

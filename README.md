@@ -13,10 +13,10 @@ Each product's AI images are grouped into as few Gemini requests as possible:
 
 | Package | Images | Gemini requests |
 |---|---|---|
-| Option A: 4 white, 2 lifestyle, 2 close-up, 1 infographic | 9 | 3 |
+| Option A (default): 2 white, 2 lifestyle, 2 close-up, 2 infographics | 8 | 4 |
 | Option B: 5 white, 4 lifestyle, 2 close-up, 2 infographics | 13 (+2 free extra lifestyle) | 6 |
 
-The four white views come from one 2 x 2 sheet, and lifestyle and close-up photos come four to a sheet.
+Up to four white views come from one 2 x 2 sheet, and lifestyle and close-up photos come four to a sheet.
 **Batch** (default) sends the requests to Google together at half price; it usually takes minutes, at most 24 hours.
 **Instant** costs double. Google list price per request (batch / instant):
 

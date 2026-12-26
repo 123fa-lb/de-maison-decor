@@ -1,9 +1,9 @@
 """A run = all images for a set of products. AI requests go to Google as one batch (half price) or one by one.
 
-Requests per product with the default plan (4 white, 2 lifestyle, 2 close-up, 1 infographic = 9 images):
-  1. one 2 x 2 sheet with the four white-background angles
+Requests per product with the default plan (2 white, 2 lifestyle, 2 close-up, 2 infographics = 8 images):
+  1. one 2 x 2 sheet with the white-background angles (up to four)
   2. one 2 x 2 sheet with two lifestyle and two close-up photos
-  3. one infographic
+  3. two infographics, one request each
 The run is saved to disk after every step, so a paid batch is never lost when the app is closed."""
 import json
 import os

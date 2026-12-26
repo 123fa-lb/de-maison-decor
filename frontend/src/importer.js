@@ -41,7 +41,7 @@ const rank = name => {
 };
 const makeProduct = (sku, files) => ({
   key: crypto.randomUUID(), serverId: '', sku, files: files.sort((a, b) => rank(a.name) - rank(b.name)).slice(0, 12), selected: true,
-  counts: { white: 4, lifestyle: 2, closeup: 2, dimension: 0 }, templates: ['callouts'],
+  counts: { white: 2, lifestyle: 2, closeup: 2, dimension: 0 }, templates: ['callouts', 'benefits'],
   heading: '', features: '', title: '', scene: 'auto', note: '', isSet: false,
   size: { length: '', breadth: '', height: '', diameter: '', unit: 'cm' }, items: [],
 });
