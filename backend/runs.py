@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from io import BytesIO
+from itertools import islice
 
 from PIL import Image
 
@@ -142,40 +143,44 @@ def _spec(task, **extra):
 
 @local.one_at_a_time
 def finish(task, picture, rid):
-    """Save the images inside one reply. Returns the saved rows."""
-    path = store.product_dir(task["product"])
-    made = []  # (image, category, number, label, warning, spec)
+    """Save the images inside one reply, each as soon as it is ready. Returns the saved rows."""
+    path, rows, kind = store.product_dir(task["product"]), [], task["kind"]
+    for img, cat, n, label, warn, spec in _pieces(task, picture):
+        if not rows and ((kind == "white_sheet" and not task.get("start")) or (kind == "white_single" and task["number"] == 1)):
+            img.save(path / "master.jpg", "JPEG", quality=95, subsampling=0)
+            store.keep(task["product"], "master.jpg")
+        rows.append(store.save_image(img, rid, task["product"], task["sku"], cat, n, label, warn, spec))
+        img = None
+    return rows
+
+
+def _pieces(task, picture):
+    """(image, category, number, label, warning, spec) for each image in a reply, one at a time."""
     kind = task["kind"]
     if kind == "white_sheet":
-        for i, (panel, touching) in enumerate(local.split_sheet(picture)[:task["count"]], task.get("start", 0)):
+        for i, (panel, touching) in enumerate(islice(local.split_sheet(picture), task["count"]), task.get("start", 0)):
             try:
                 img = local.finish_white(panel)
             except local.LocalError:
                 continue
-            made.append((img, "white", i + 1, prompts.ANGLES[i % len(prompts.ANGLES)][0],
-                         "Product may be cut at the edge. Check before approving." if touching else "",
-                         _spec(task, kind="white_single", number=i + 1)))
+            yield (img, "white", i + 1, prompts.ANGLES[i % len(prompts.ANGLES)][0],
+                   "Product may be cut at the edge. Check before approving." if touching else "",
+                   _spec(task, kind="white_single", number=i + 1))
     elif kind == "white_single":
-        made.append((local.finish_white(picture), "white", task["number"], prompts.ANGLES[(task["number"] - 1) % len(prompts.ANGLES)][0],
-                     "", _spec(task, kind="white_single", number=task["number"])))
+        yield (local.finish_white(picture), "white", task["number"], prompts.ANGLES[(task["number"] - 1) % len(prompts.ANGLES)][0],
+               "", _spec(task, kind="white_single", number=task["number"]))
     elif kind == "scene_sheet":
         for panel, img in zip(task["panels"], local.split_grid(picture)):
             label = "Extra lifestyle" if panel.get("extra") else f"{NAMES[panel['kind']]} {panel['number']}"
-            made.append((img, panel["kind"], panel["number"], label, "",
-                         _spec(task, kind="single", panel={**panel, "extra": False})))
+            yield img, panel["kind"], panel["number"], label, "", _spec(task, kind="single", panel={**panel, "extra": False})
     elif kind == "single":
         pn = task["panel"]
-        made.append((local.to_square(picture), pn["kind"], pn["number"], f"{NAMES[pn['kind']]} {pn['number']}", "",
-                     _spec(task, kind="single", panel=pn)))
+        yield (local.to_square(picture), pn["kind"], pn["number"], f"{NAMES[pn['kind']]} {pn['number']}", "",
+               _spec(task, kind="single", panel=pn))
     elif kind == "infographic":
         name = prompts.TEMPLATES[task["template"]]["name"]
-        made.append((local.to_square(picture), "infographic", task.get("number", 1), name, "Check the spelling before approving.",
-                     _spec(task, kind="infographic", number=task.get("number", 1))))
-    if made and ((kind == "white_sheet" and not task.get("start")) or (kind == "white_single" and task["number"] == 1)):
-        made[0][0].save(path / "master.jpg", "JPEG", quality=95, subsampling=0)
-        store.keep(task["product"], "master.jpg")
-    return [store.save_image(img, rid, task["product"], task["sku"], cat, n, label, warn, spec)
-            for img, cat, n, label, warn, spec in made]
+        yield (local.to_square(picture), "infographic", task.get("number", 1), name, "Check the spelling before approving.",
+               _spec(task, kind="infographic", number=task.get("number", 1)))
 
 
 def _angled(pid, items):
@@ -370,6 +375,7 @@ def _batch(run):
                         _apply(run, waiting.pop(key), picture, usd, error)
                         _save(run)  # after a restart only the images still missing are collected
                     picture = None
+                    local.free_memory()
                 for t in waiting.values():
                     _done(t, [], 0.0, "The AI server sent no reply for this image.")
                 _save(run)

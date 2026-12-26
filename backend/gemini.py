@@ -1,12 +1,21 @@
 """Gemini image requests. One request = one paid image. Nothing here retries automatically.
 
 Batch requests cost half the standard price and usually finish in minutes (Google allows up to 24 hours)."""
+import base64
+import json
 import os
+import re
+import tempfile
 import time
 import uuid
+from functools import partial
 from io import BytesIO
+from types import SimpleNamespace
+from urllib.request import Request, urlopen
 
 from PIL import Image, ImageDraw, ImageOps
+
+from . import store
 
 # Own setting name, so an older GEMINI_IMAGE_MODEL left on the server cannot switch the model (and its price).
 MODEL = os.getenv("STUDIO_IMAGE_MODEL", "gemini-nano-banana-3").strip()
@@ -16,6 +25,7 @@ IMAGE_PRICE = {"1K": 0.0336, "2K": 0.0504, "4K": 0.113}
 INPUT_PER_M, TEXT_PER_M, IMAGE_PER_M = 1.50, 7.50, 30.00
 BATCH = 0.5
 RETRY_WAIT = float(os.getenv("RETRY_WAIT", "15"))
+SPECIAL = re.compile(rb'["\\]')
 _demo_jobs, _cached = {}, None
 
 
@@ -73,11 +83,17 @@ def cost(usage, size, batch):
     return (picture + text * TEXT_PER_M / 1e6 + (usage.prompt_token_count or 0) * INPUT_PER_M / 1e6) * factor
 
 
+def _open(data):
+    im = Image.open(BytesIO(data))
+    im.load()
+    return im if im.mode == "RGB" else im.convert("RGB")  # convert() alone would hold a 4K image twice
+
+
 def _picture(response):
     for cand in response.candidates or []:
         for part in (cand.content.parts if cand.content else None) or []:
             if part.inline_data and part.inline_data.data:
-                return Image.open(BytesIO(part.inline_data.data)).convert("RGB")
+                return _open(part.inline_data.data)
     return None
 
 
@@ -157,37 +173,116 @@ def submit(requests):
         raise _explain(exc)
 
 
+def _slim(chunks, big):
+    """Reads a JSON answer in pieces. Long texts (the images) go to the file `big`, and "@start:length" takes their place,
+    so an answer of any size needs almost no memory. Returns the small JSON that is left."""
+    out, text, begin, inside, escaped = bytearray(), bytearray(), None, False, False
+
+    def add(part):
+        nonlocal begin
+        if begin is None and len(text) + len(part) > 65536:
+            begin = big.tell()
+            big.write(text)
+            text.clear()
+        if begin is None:
+            text.extend(part)
+        else:
+            big.write(part)
+
+    for chunk in chunks:
+        pos = 0
+        while pos < len(chunk):
+            if not inside:
+                end = chunk.find(b'"', pos)
+                if end < 0:
+                    out += chunk[pos:]
+                    break
+                out += chunk[pos:end + 1]
+                pos, inside = end + 1, True
+            elif escaped:
+                add(chunk[pos:pos + 1])
+                pos, escaped = pos + 1, False
+            else:
+                hit = SPECIAL.search(chunk, pos)
+                end = hit.start() if hit else len(chunk)
+                add(chunk[pos:end])
+                pos = end + 1
+                if not hit:
+                    break
+                if hit.group() == b"\\":
+                    add(b"\\")
+                    escaped = True
+                else:
+                    out += text if begin is None else b"@%d:%d" % (begin, big.tell() - begin)
+                    out += b'"'
+                    text.clear()
+                    begin, inside = None, False
+    return bytes(out)
+
+
+def _long(value, big):
+    """The bytes of a base64 text, also when _slim moved it to the file."""
+    raw = value.encode()
+    if raw.startswith(b"@"):
+        start, length = map(int, raw[1:].split(b":"))
+        big.seek(start)
+        raw = big.read(length)
+        if b"\\" in raw:
+            raw = json.loads(b'"' + raw + b'"').encode()
+    return base64.b64decode(raw + b"=" * (-len(raw) % 4), altchars=b"-_" if b"-" in raw or b"_" in raw else None)
+
+
 def check(name, sizes):
-    """None while Google is still working, else (key, image or None, USD, error text) for each reply, one at a time:
-    an open 4K image needs about 50 MB, and the free server has 512 MB for everything.
+    """None while Google is still working, else (key, image or None, USD, error text) for each reply, one at a time.
+    A finished batch holds all its images in one answer of 100 MB and more, and the free server has 512 MB for everything,
+    so the answer is read straight to a file and one image is opened at a time.
     sizes maps key -> image size, for the cost when a reply has no token counts."""
     if name.startswith("demo/"):
         return [(k, im, 0.0, "") for k, im in _demo_jobs.pop(name, [])]
+    store.DATA.mkdir(parents=True, exist_ok=True)
+    big = tempfile.TemporaryFile(dir=store.DATA)
     try:
-        job = _client().batches.get(name=name)
+        base = (os.getenv("GOOGLE_GEMINI_BASE_URL") or "https://generativelanguage.googleapis.com").rstrip("/")
+        with urlopen(Request(f"{base}/v1beta/{name}", headers={"x-goog-api-key": api_key()}), timeout=120) as r:
+            job = json.loads(_slim(iter(partial(r.read, 262144), b""), big))
     except Exception as exc:
-        print(f"[gemini] could not read batch {name}: {exc}", flush=True)
+        big.close()
+        print(f"[gemini] could not read batch {name}: {type(exc).__name__} {exc}", flush=True)
         return None  # a network problem: look again later, nothing is lost
-    state = str(getattr(job.state, "value", job.state))
-    if state in ("JOB_STATE_PENDING", "JOB_STATE_QUEUED", "JOB_STATE_RUNNING", "JOB_STATE_UPDATING", "JOB_STATE_PAUSED"):
-        return None
-    keys = list(sizes)
-    if state != "JOB_STATE_SUCCEEDED":
-        why = {"JOB_STATE_EXPIRED": "The AI server did not finish within 24 hours.",
-               "JOB_STATE_CANCELLED": "The batch was cancelled."}.get(state, "The AI server could not run this batch.")
-        return [(k, None, 0.0, why) for k in keys]
-    return _replies((job.dest.inlined_responses if job.dest else None) or [], keys, sizes)
+    about = job.get("metadata") or {}
+    state = str(about.get("state") or "").rsplit("STATE_", 1)[-1]
+    if state == "SUCCEEDED":
+        found = about.get("output") or job.get("response") or {}
+        return _replies((found.get("inlinedResponses") or {}).get("inlinedResponses") or [], list(sizes), sizes, big)
+    big.close()
+    why = {"EXPIRED": "The AI server did not finish within 24 hours.", "CANCELLED": "The batch was cancelled.",
+           "FAILED": "The AI server could not run this batch."}.get(state)
+    return [(k, None, 0.0, why) for k in sizes] if why else None
 
 
-def _replies(items, keys, sizes):
-    for i in range(len(items)):
-        item, items[i] = items[i], None  # let go of each reply once it is used
-        key = (item.metadata or {}).get("key") or (keys[i] if i < len(keys) else "")
-        if item.error or not item.response:
-            yield key, None, 0.0, "The AI server could not make this image."
-            continue
-        usd = cost(item.response.usage_metadata, sizes.get(key, "2K"), True)
-        picture = _picture(item.response)
-        item = None
-        yield key, picture, usd, "" if picture else "The AI server returned no image."
-        picture = None
+def _usage(u):
+    """The token counts of a reply in the shape cost() reads."""
+    return u and SimpleNamespace(
+        prompt_token_count=u.get("promptTokenCount"), candidates_token_count=u.get("candidatesTokenCount"),
+        thoughts_token_count=u.get("thoughtsTokenCount"),
+        candidates_tokens_details=[SimpleNamespace(modality=d.get("modality"), token_count=d.get("tokenCount"))
+                                   for d in u.get("candidatesTokensDetails") or []])
+
+
+def _replies(items, keys, sizes, big):
+    with big:
+        for i, item in enumerate(items):
+            key = (item.get("metadata") or {}).get("key") or (keys[i] if i < len(keys) else "")
+            answer = item.get("response")
+            if item.get("error") or not answer:
+                yield key, None, 0.0, "The AI server could not make this image."
+                continue
+            if key not in sizes:  # already saved before a restart
+                continue
+            data = next((p["inlineData"]["data"] for cand in answer.get("candidates") or []
+                         for p in (cand.get("content") or {}).get("parts") or []
+                         if (p.get("inlineData") or {}).get("data") and not p.get("thought")), None)
+            picture = _open(_long(data, big)) if data else None
+            yield (key, picture, cost(_usage(answer.get("usageMetadata")), sizes[key], True),
+                   "" if picture else "The AI server returned no image.")
+            picture = None

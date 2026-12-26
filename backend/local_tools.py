@@ -1,6 +1,8 @@
 """Everything here runs on this computer: no API key and no cost."""
-import os
+import ctypes
 import functools
+import gc
+import os
 import threading
 from pathlib import Path
 
@@ -10,6 +12,17 @@ from scipy import ndimage
 
 SIZE = 2000
 _session, _lock = None, threading.Lock()
+try:
+    _trim = ctypes.CDLL("libc.so.6").malloc_trim
+except (OSError, AttributeError, TypeError):
+    _trim = None  # not Linux
+
+
+def free_memory():
+    """Give the memory of finished pictures back to the server at once; Linux otherwise keeps it reserved."""
+    gc.collect()
+    if _trim:
+        _trim(0)
 
 
 _heavy = threading.Semaphore(int(os.getenv("HEAVY_JOBS", "1")))
@@ -169,21 +182,26 @@ def finish_white(img, fill=.86):
     # The product's own colours are never scaled: only background joined to the frame is faded to white below.
     # Background joined to the frame fades smoothly to pure white, so shadows keep a soft edge.
     low = arr.min(axis=2)
-    lab, _ = ndimage.label(low >= min(228, int(base.min()) - 12))
-    border = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    lab, n = ndimage.label(low >= min(228, int(base.min()) - 12))
+    border = np.zeros(n + 1, bool)  # which areas touch the frame
+    border[np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])] = True
+    border[0] = False
+    border = border[lab]
+    del lab
     t = np.clip((251 - low.astype(np.float32)) / 23, 0, 1)
-    keep = np.where(np.isin(lab, border[border > 0]), t * t * (3 - 2 * t), np.float32(1)).astype(np.float32)
-    del lab, t, low
+    del low
+    keep = np.where(border, t * t * (3 - 2 * t), np.float32(1)).astype(np.float32)
+    del border, t
     out = np.empty_like(arr)
     for c in range(3):
         out[..., c] = 255 - ((255 - arr[..., c].astype(np.float32)) * keep).astype(np.uint8)
     del keep
     out = Image.fromarray(out)
     mask = ndimage.binary_opening(_not_white(np.asarray(out), 6), iterations=2)
-    ys, xs = np.where(mask)
+    ys, xs = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
     if not len(xs):
         raise LocalError("The generated image was empty.")
-    crop = out.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
+    crop = out.crop((int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1))
     side = int(SIZE * fill)
     crop = ImageOps.contain(crop, (side, side), Image.Resampling.LANCZOS)
     canvas = Image.new("RGB", (SIZE, SIZE), "white")
@@ -192,17 +210,15 @@ def finish_white(img, fill=.86):
 
 
 def split_sheet(sheet):
-    """Four panels plus a flag for each one whose product reaches the centre lines (it may be cut)."""
+    """Four panels, one at a time, plus a flag for each one whose product reaches the centre lines (it may be cut)."""
     w, h = sheet.width // 2, sheet.height // 2
-    out = []
     for i in range(4):
         x, y = i % 2 * w, i // 2 * h
         panel = sheet.crop((x, y, x + w, y + h))
         dark = _not_white(np.asarray(panel), 40)
         side = dark[:, -3:] if i % 2 == 0 else dark[:, :3]
         level = dark[-3:] if i < 2 else dark[:3]
-        out.append((panel, bool(side.sum() > 12 or level.sum() > 12)))
-    return out
+        yield panel, bool(side.sum() > 12 or level.sum() > 12)
 
 
 def split_grid(sheet):
