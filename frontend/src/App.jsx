@@ -14,7 +14,7 @@ import { readSizeSheet, saveSizeSheet } from './sizes';
 
 const PAGES = {
   create: ['Create images', 'Turn product photos into images for Amazon and Flipkart.', ImagePlus],
-  history: ['Generated images', 'Everything made in the last 30 days, newest first.', Images],
+  history: ['Generated images', 'Newest first. Images are deleted after 7 days, so download the ones you need.', Images],
   usage: ['Cost report', 'What was made and what it cost.', BarChart3],
 };
 const STEPS = ['Upload', 'Choose images', 'Creating', 'Check and download'];

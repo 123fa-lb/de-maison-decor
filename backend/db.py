@@ -1,4 +1,4 @@
-"""One shared MongoDB connection. Login, images (30 days), runs and the cost report all live there,
+"""One shared MongoDB connection. Login, images (7 days), runs and the cost report all live there,
 because the server's own disk is wiped on every restart."""
 import os
 import threading

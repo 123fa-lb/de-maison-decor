@@ -1,4 +1,4 @@
-"""Products, images, runs and the cost report, kept in MongoDB for KEEP_DAYS (30) days.
+"""Products, images, runs and the cost report, kept in MongoDB for KEEP_DAYS (7) days.
 The local folder is only a working copy: the server's disk is wiped on restart, so anything missing there is
 brought back from the database."""
 import json
@@ -18,7 +18,7 @@ from pymongo import ReturnDocument
 from .db import database
 
 DATA = Path(os.getenv("DATA_DIR") or Path(__file__).resolve().parents[1] / "data")
-KEEP_DAYS = int(os.getenv("KEEP_DAYS", "30"))
+KEEP_DAYS = int(os.getenv("KEEP_DAYS", "7"))
 THUMB = 520
 USD_INR = float(os.getenv("USD_INR", "90"))
 

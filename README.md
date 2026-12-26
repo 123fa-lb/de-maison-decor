@@ -42,7 +42,7 @@ nothing then) an instant request is tried once more; nothing else is retried.
   On Render the small built-in cut-out model is used, so 512 MB is enough.
 - Frontend on Vercel: root `frontend`, build `npm run build`. `frontend/vercel.json` forwards `/api` to the Render
   address, so change it there if the server moves. `VITE_API_URL` is no longer used.
-- Sign-in uses the existing accounts in MongoDB. Images, runs and the cost report are kept in MongoDB for 30 days,
+- Sign-in uses the existing accounts in MongoDB. Images, runs and the cost report are kept in MongoDB for 7 days,
   because Render's own disk is wiped on every restart.
 - Render Free sleeps after 15 minutes without visits; the first sign-in after that waits about a minute.
 
