@@ -24,6 +24,9 @@ QUALITY = {  # image size Google makes for each request type
 REDO_SIZE = "2K"
 NAMES = {"lifestyle": "Lifestyle", "closeup": "Close-up"}
 MAX_REFS, BATCH_BYTES, POLL = 4, 14_000_000, 20
+# One batch comes back in one piece, so it is kept small: about 3 products. The price per image is the same.
+WEIGHT, BATCH_WEIGHT = {"1K": 1, "2K": 1, "4K": 4}, 21
+_collecting = threading.Lock()  # one finished batch in memory at a time
 _lock, _runs = threading.Lock(), {}
 
 
@@ -333,7 +336,7 @@ def _instant(run):
 
 def _batch(run):
     unsent = [t for t in run["tasks"] if t["status"] == "pending" and is_ai(t)]
-    group, size = [], 0
+    group, size, reply = [], 0, 0
     for i, t in enumerate(unsent):
         try:
             r = request(t)
@@ -342,11 +345,12 @@ def _batch(run):
             r = None
         if r:
             weight = len(r["prompt"]) + sum(len(_jpeg(im)) for im in r["images"]) * 4 // 3
-            if group and size + weight > BATCH_BYTES:
+            if group and (size + weight > BATCH_BYTES or reply + WEIGHT[t["size"]] > BATCH_WEIGHT):
                 _send(run, group)
-                group, size = [], 0
+                group, size, reply = [], 0, 0
             group.append((t, r))
             size += weight
+            reply += WEIGHT[t["size"]]
         if i == len(unsent) - 1 and group:
             _send(run, group)
         if run.get("stopped"):
@@ -357,15 +361,18 @@ def _batch(run):
             return
         for job in jobs:
             waiting = {t["key"]: t for t in run["tasks"] if t["status"] == "waiting" and t["job"] == job}
-            results = gemini.check(job, {k: t["size"] for k, t in waiting.items()})
-            if results is None:
-                continue
-            for key, picture, usd, error in results:
-                if key in waiting:
-                    _apply(run, waiting.pop(key), picture, usd, error)
-            for t in waiting.values():
-                _done(t, [], 0.0, "The AI server sent no reply for this image.")
-            _save(run)
+            with _collecting:
+                results = gemini.check(job, {k: t["size"] for k, t in waiting.items()})
+                if results is None:
+                    continue
+                for key, picture, usd, error in results:
+                    if key in waiting:
+                        _apply(run, waiting.pop(key), picture, usd, error)
+                        _save(run)  # after a restart only the images still missing are collected
+                    picture = None
+                for t in waiting.values():
+                    _done(t, [], 0.0, "The AI server sent no reply for this image.")
+                _save(run)
         if any(t["status"] == "waiting" for t in run["tasks"]):
             time.sleep(1 if gemini.demo_mode() else POLL)
 
@@ -407,8 +414,13 @@ def resume():
     """After a restart: collect batches already paid for. Instant requests that were in flight are not resent."""
     for run in store.running_runs():
         for t in run["tasks"]:
-            if t["status"] == "sending":  # cut off by a server restart: make it again
-                t.update(status="pending")
+            if t["status"] == "sending":  # cut off by a server restart: make it again, but only once, as each try is paid
+                t["cut"] = t.get("cut", 0) + 1
+                if t["cut"] > 1:
+                    t.update(status="failed", final=True, error="The server restarted while making this image. Please use Make again.")
+                else:
+                    t.update(status="pending")
+        _save(run)
         with _lock:
             _runs[run["id"]] = run
         threading.Thread(target=_work, args=(run["id"],), daemon=True).start()

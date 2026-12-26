@@ -158,7 +158,8 @@ def submit(requests):
 
 
 def check(name, sizes):
-    """None while Google is still working, else a list of (key, image or None, USD, error text).
+    """None while Google is still working, else (key, image or None, USD, error text) for each reply, one at a time:
+    an open 4K image needs about 50 MB, and the free server has 512 MB for everything.
     sizes maps key -> image size, for the cost when a reply has no token counts."""
     if name.startswith("demo/"):
         return [(k, im, 0.0, "") for k, im in _demo_jobs.pop(name, [])]
@@ -175,13 +176,18 @@ def check(name, sizes):
         why = {"JOB_STATE_EXPIRED": "The AI server did not finish within 24 hours.",
                "JOB_STATE_CANCELLED": "The batch was cancelled."}.get(state, "The AI server could not run this batch.")
         return [(k, None, 0.0, why) for k in keys]
-    out = []
-    for i, item in enumerate((job.dest.inlined_responses if job.dest else None) or []):
+    return _replies((job.dest.inlined_responses if job.dest else None) or [], keys, sizes)
+
+
+def _replies(items, keys, sizes):
+    for i in range(len(items)):
+        item, items[i] = items[i], None  # let go of each reply once it is used
         key = (item.metadata or {}).get("key") or (keys[i] if i < len(keys) else "")
         if item.error or not item.response:
-            out.append((key, None, 0.0, "The AI server could not make this image."))
+            yield key, None, 0.0, "The AI server could not make this image."
             continue
         usd = cost(item.response.usage_metadata, sizes.get(key, "2K"), True)
         picture = _picture(item.response)
-        out.append((key, picture, usd, "" if picture else "The AI server returned no image."))
-    return out
+        item = None
+        yield key, picture, usd, "" if picture else "The AI server returned no image."
+        picture = None
